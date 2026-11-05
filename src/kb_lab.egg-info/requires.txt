@@ -1,0 +1,9 @@
+chromadb>=0.5
+sentence-transformers>=3
+jieba>=0.42
+pypdf>=4
+python-docx>=1
+flask>=3
+
+[dev]
+pytest>=8

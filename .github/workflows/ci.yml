@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # 单测全部离线：不加载 embedding 模型、不调大模型、不联网
+      - name: 离线单测
+        run: |
+          python -m compileall -q src tests
+          pip install jieba
+          PYTHONPATH=src python -m unittest discover -s tests -v
+
+      - name: CLI 冒烟
+        run: |
+          PYTHONPATH=src python -m kb_lab --help
+          PYTHONPATH=src python -m kb_lab eval --help
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 语法与导入检查
+        run: |
+          python -m compileall -q src
+          pip install ruff
+          ruff check src tests --select E9,F63,F7,F82

@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kb-lab"
+version = "0.1.0"
+description = "个人知识库：本地向量检索 + BM25 混排，回答带原文出处"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "chromadb>=0.5",
+  "sentence-transformers>=3",
+  "jieba>=0.42",
+  "pypdf>=4",
+  "python-docx>=1",
+  "flask>=3",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+kb = "kb_lab.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+kb_lab = ["data/*.json"]

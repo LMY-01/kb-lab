@@ -1,0 +1,2 @@
+[console_scripts]
+kb = kb_lab.cli:main
