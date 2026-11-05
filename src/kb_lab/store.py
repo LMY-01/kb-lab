@@ -93,12 +93,22 @@ class BM25:
         return out
 
 
-def rrf(rankings: list[list[str]], k: int = 60) -> dict[str, float]:
-    """Reciprocal Rank Fusion：只吃名次不吃分数，避开两路分数量纲不可比的问题。"""
+def rrf(
+    rankings: list[list[str]],
+    k: int = 60,
+    weights: list[float] | None = None,
+) -> dict[str, float]:
+    """Reciprocal Rank Fusion：只吃名次不吃分数，避开两路分数量纲不可比的问题。
+
+    weights 给每一路加权。哪个检索器在你的语料上更准，哪个就该重一点——
+    这个应该在 qa 集上调，不要抄别人的默认值。
+    """
+    if weights is None:
+        weights = [1.0] * len(rankings)
     fused: dict[str, float] = {}
-    for ranking in rankings:
+    for ranking, w in zip(rankings, weights):
         for rank, doc_id in enumerate(ranking):
-            fused[doc_id] = fused.get(doc_id, 0.0) + 1.0 / (k + rank + 1)
+            fused[doc_id] = fused.get(doc_id, 0.0) + w / (k + rank + 1)
     return fused
 
 
@@ -111,10 +121,14 @@ class KBStore:
         db_path: str,
         collection: str = "kb-default",
         model_name: str = DEFAULT_MODEL,
+        hybrid_weights: tuple[float, float] = (1.0, 1.5),
     ):
         import chromadb
 
         self.model_name = model_name
+        # (向量, BM25) 两路权重。经验：术语密集的中文技术资料，BM25 该更重；
+        # 口语化提问多的话，把向量那一路加上去。
+        self.hybrid_weights = hybrid_weights
         self.client = chromadb.PersistentClient(path=str(db_path))
         self.collection = self.client.get_or_create_collection(
             name=collection, metadata={"hnsw:space": "cosine"}
@@ -184,11 +198,18 @@ class KBStore:
         ranked = sorted(zip(self._bm25_ids, scores), key=lambda x: x[1], reverse=True)
         return [(cid, s) for cid, s in ranked[:k] if s > 0]
 
-    def search_hybrid(self, query: str, k: int = 5, pool: int = 20) -> list[tuple[str, float]]:
+    def search_hybrid(
+        self,
+        query: str,
+        k: int = 5,
+        pool: int = 20,
+        weights: tuple[float, float] | None = None,
+    ) -> list[tuple[str, float]]:
         pool = max(pool, k)
         vec = self.search_vector(query, pool)
         lex = self.search_bm25(query, pool)
-        fused = rrf([[c for c, _ in vec], [c for c, _ in lex]])
+        w = list(weights or self.hybrid_weights)
+        fused = rrf([[c for c, _ in vec], [c for c, _ in lex]], weights=w)
         ranked = sorted(fused.items(), key=lambda x: x[1], reverse=True)
         return ranked[:k]
 
