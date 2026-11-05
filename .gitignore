@@ -6,3 +6,7 @@ data/chroma/
 data/chunks.jsonl
 runs/
 .pytest_cache/
+
+*.egg-info/
+build/
+dist/
