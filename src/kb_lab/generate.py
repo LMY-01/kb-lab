@@ -37,9 +37,9 @@ USER_TEMPLATE = """【资料】
 
 
 class GenerationResult:
-    __slots__ = ("answer", "evidence", "reason", "raw", "latency_ms", "ok", "error")
+    __slots__ = ("answer", "evidence", "reason", "raw", "latency_ms", "ok", "error", "tokens")
 
-    def __init__(self, answer=None, evidence=None, reason="", raw="", latency_ms=0, ok=True, error=""):
+    def __init__(self, answer=None, evidence=None, reason="", raw="", latency_ms=0, ok=True, error="", tokens=0):
         self.answer = answer
         self.evidence = evidence or []
         self.reason = reason
@@ -47,6 +47,7 @@ class GenerationResult:
         self.latency_ms = latency_ms
         self.ok = ok
         self.error = error
+        self.tokens = tokens
 
 
 def build_context(chunks: list[Chunk]) -> str:
@@ -82,8 +83,13 @@ def parse_json_reply(text: str) -> GenerationResult:
     )
 
 
-def chat(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
-         temperature: float = 0.0, timeout: int = 90) -> str:
+def chat_meta(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
+              temperature: float = 0.0, timeout: int = 90) -> tuple[str, dict]:
+    """返回 (content, usage)。usage 缺字段时补 0，不让成本统计因为端点差异挂掉。
+
+    单独开一个函数而不是改 chat() 的返回值：chat() 被到处调用，
+    改签名会让所有调用点一起坏；加一层薄壳只影响愿意读 usage 的新代码。
+    """
     key = os.environ.get("KB_API_KEY", "")
     req = urllib.request.Request(
         base_url.rstrip("/") + "/chat/completions",
@@ -97,7 +103,19 @@ def chat(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAUL
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         payload = json.loads(resp.read())
-    return payload["choices"][0]["message"]["content"]
+    content = payload["choices"][0]["message"].get("content") or ""
+    usage = payload.get("usage") or {}
+    return content, {
+        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+        "completion_tokens": int(usage.get("completion_tokens") or 0),
+        "total_tokens": int(usage.get("total_tokens") or 0),
+    }
+
+
+def chat(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
+         temperature: float = 0.0, timeout: int = 90) -> str:
+    return chat_meta(messages, base_url=base_url, model=model,
+                     temperature=temperature, timeout=timeout)[0]
 
 
 def answer(
@@ -120,7 +138,10 @@ def answer(
     ]
     started = time.time()
     try:
-        raw = chat(messages, base_url=base_url, model=model)
+        if model:
+            raw, usage = chat_meta(messages, base_url=base_url, model=model)
+        else:
+            raw, usage = chat_meta(messages, base_url=base_url)
     except urllib.error.URLError as exc:
         return GenerationResult(ok=False, error=f"端点不可达: {exc}", latency_ms=int((time.time() - started) * 1000))
     except Exception as exc:  # noqa: BLE001 - 端点异常统一降级成结果对象
@@ -128,6 +149,7 @@ def answer(
 
     result = parse_json_reply(raw)
     result.latency_ms = int((time.time() - started) * 1000)
+    result.tokens = usage.get("total_tokens", 0)
     return result
 
 

@@ -1,0 +1,276 @@
+[
+ {
+  "id": "g01",
+  "tier": "gold",
+  "question": "RAG 主要解决大模型的哪两个问题？",
+  "reference": "幻觉问题，即 LLM 生成不正确、荒谬或者与事实不符的结果；以及数据新鲜度，LLM 对一些时效性比较强的问题可能给不出或者给出过时的答案",
+  "negative": false
+ },
+ {
+  "id": "g02",
+  "tier": "gold",
+  "question": "用户提问太口语化、描述模糊会带来什么后果？",
+  "reference": "用户的问题是十分口语化的，描述的也比较模糊，这样会影响向量召回的质量，进而影响模型回答效果",
+  "negative": false
+ },
+ {
+  "id": "g03",
+  "tier": "gold",
+  "question": "HYDE 这个召回策略的思路是什么？",
+  "reference": "用 LLM 根据用户 query 生成 k 个假答案，利用向量化模型将生成的 k 个假答案和用户的 query 变成向量，将 k+1 个向量取平均，利用融合向量从文档库中召回答案",
+  "negative": false
+ },
+ {
+  "id": "g04",
+  "tier": "gold",
+  "question": "HYDE 在什么情况下效果不好，甚至起反作用？",
+  "reference": "结合微调过的向量化模型时效果就没那么好了，非常依赖打辅助的 LLM 的能力；如果用比较小的 LLM 生成假答案小于 52B 参数量，hyde 技术甚至会带来负面影响",
+  "negative": false
+ },
+ {
+  "id": "g05",
+  "tier": "gold",
+  "question": "为什么必须对长文档做文本分块？",
+  "reference": "一是信息丢失的风险，一次性提取整个文档的嵌入向量可能忽略针对特定主题的重要信息；二是分块大小的限制，例如 GPT-4 模型有 32K 的窗口大小限制",
+  "negative": false
+ },
+ {
+  "id": "g06",
+  "tier": "gold",
+  "question": "合成 RAG 评测集时，数据集需要包含哪几列？",
+  "reference": "question 问题、ground_truths 真实答案、answer 答案、contexts 上下文，前两列代表真实数据，后两列代表 RAG 预测数据",
+  "negative": false
+ },
+ {
+  "id": "g07",
+  "tier": "gold",
+  "question": "LoRA 的核心思想是什么？",
+  "reference": "通过低秩分解来模拟参数的改变量，从而以极小的参数量来实现大模型的间接训练",
+  "negative": false
+ },
+ {
+  "id": "g08",
+  "tier": "gold",
+  "question": "LoRA 里 A 和 B 两个矩阵分别怎么初始化，为什么要这样？",
+  "reference": "第一个矩阵 A 的权重参数会通过高斯函数初始化，而第二个矩阵 B 的权重参数则会初始化为零矩阵，这样能保证训练开始时新增的通路 BA=0 从而对模型结果没有影响",
+  "negative": false
+ },
+ {
+  "id": "g09",
+  "tier": "gold",
+  "question": "LoRA 在推理阶段会增加额外计算量吗？",
+  "reference": "推理时把左右两部分结果加到一起，h=Wx+BAx=(W+BA)x，只要把训练完成的矩阵乘积 BA 跟原本的权重矩阵 W 加到一起作为新权重替换即可，对于推理来说不会增加额外的计算资源",
+  "negative": false
+ },
+ {
+  "id": "g10",
+  "tier": "gold",
+  "question": "为什么现在的大模型基本都是 Decoder-only 架构？",
+  "reference": "encoder 的低秩问题；decoder-only 模型在没有任何 tuning 数据的情况下 zero-shot 表现最好；decoder-only 支持一直复用 KV-Cache，对多轮对话更友好",
+  "negative": false
+ },
+ {
+  "id": "g11",
+  "tier": "gold",
+  "question": "PagedAttention 借鉴了什么思想，解决什么问题？",
+  "reference": "受操作系统中虚拟内存和分页的经典思想启发，允许在不连续的内存空间中存储连续的 key 和 value；现有系统由于碎片和过度预留而浪费了 60% 到 80% 的内存",
+  "negative": false
+ },
+ {
+  "id": "g12",
+  "tier": "gold",
+  "question": "用了 PagedAttention 之后，KV 缓存的内存浪费率能降到多少？",
+  "reference": "内存浪费仅发生在序列的最后一个块中，内存使用接近最优，浪费率低于 4%",
+  "negative": false
+ },
+ {
+  "id": "g13",
+  "tier": "gold",
+  "question": "大模型推理分成哪两个阶段，各自在算什么？",
+  "reference": "Prefill 输入理解与初始化阶段需要计算整个 prompt 的自注意力；Decoding 递归推理与解码输出阶段每生成一个 token 就要计算一次",
+  "negative": false
+ },
+ {
+  "id": "g14",
+  "tier": "gold",
+  "question": "检测大模型幻觉有哪些办法？",
+  "reference": "外部检索增强，基于外部工具调用例如搜索引擎检索结果来检查回答是否存在幻觉；模型回答的不确定性，依赖回答的熵值判断，或者多次随机采样判断多次回答之间是否不一致",
+  "negative": false
+ },
+ {
+  "id": "g15",
+  "tier": "gold",
+  "question": "幻觉的来源之一「数据源缺陷」是怎么造成幻觉的？",
+  "reference": "数据编码是在预训练阶段把训练数据源内化压缩到模型参数中的过程，压缩过程中训练数据的问题会被模型错误地学习和模仿，包括数据有误导致的错误模仿和重复偏差",
+  "negative": false
+ },
+ {
+  "id": "g16",
+  "tier": "gold",
+  "question": "zero-shot 思维链提示具体要怎么做？",
+  "reference": "将让我们逐步思考添加到原始提示中，也就是零样本 CoT，是 Kojima 等人 2022 年提出的想法",
+  "negative": false
+ },
+ {
+  "id": "g17",
+  "tier": "gold",
+  "question": "思维树 ToT 在算 24 游戏里每一步保留几个候选项？",
+  "reference": "需要分成 3 个思维步骤，每一步都需要一个中间方程，每个步骤保留最优的 5 个候选项",
+  "negative": false
+ },
+ {
+  "id": "g18",
+  "tier": "gold",
+  "question": "ReAct 框架把哪两种东西交错生成结合在一起？",
+  "reference": "ReAct 让大模型以交错的方式生成推理轨迹和任务特定操作，允许与外部源如知识库或环境交互收集信息",
+  "negative": false
+ },
+ {
+  "id": "g19",
+  "tier": "gold",
+  "question": "vLLM 0.4.2 版本的更新日志里修复了哪些 bug？",
+  "reference": "资料中没有 vLLM 0.4.2 的更新日志内容",
+  "negative": true
+ },
+ {
+  "id": "g20",
+  "tier": "gold",
+  "question": "BGE-M3 模型输出的向量维度是多少？",
+  "reference": "资料中没有提到 BGE-M3 模型或它的向量维度",
+  "negative": true
+ },
+ {
+  "id": "g21",
+  "tier": "gold",
+  "question": "OpenAI o1 在 AIME 2024 上的准确率是多少？",
+  "reference": "资料中没有给出 OpenAI o1 在 AIME 2024 上的准确率",
+  "negative": true
+ },
+ {
+  "id": "g22",
+  "tier": "gold",
+  "question": "这个知识库总共收录了多少篇文档？",
+  "reference": "资料中没有关于本知识库文档总数的信息",
+  "negative": true
+ },
+ {
+  "id": "mh01_inference_frameworks",
+  "tier": "multihop",
+  "question": "vLLM 和 LightLLM 在推理优化的思路上有什么不同？各自的侧重点是什么？请对比后回答。",
+  "reference": "vLLM 的核心是 PagedAttention，把 KV cache 分页管理，消除显存碎片，提升吞吐；LightLLM 同样关注显存与吞吐，但走的是轻量化和 continuous batching 路线，代码更轻、部署成本更低。两者都在解决 LLM 推理的显存与吞吐问题，侧重不同：一个在算法层（分页注意力），一个在工程层（轻量框架）。",
+  "docs": [
+   "vllm__readme",
+   "LightLLM__readme"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh02_kv_memory",
+  "tier": "multihop",
+  "question": "PagedAttention 和 StreamingLLM 分别怎么处理 KV cache 占用过大的问题？两者解决的问题是同一种吗？",
+  "reference": "PagedAttention 解决的是「显存浪费」：KV cache 按最大长度预留、碎片多，用分页和块表把它变成按需分配，浪费从 60-80% 降到不足 4%。StreamingLLM 解决的是「序列太长」：用滑动窗口加注意力汇点（attention sink），只保留最近若干 token 和开头几个 token，让模型能处理超长输入而不爆显存。两者不是同一个问题：前者是分配效率，后者是长度上限。",
+  "docs": [
+   "LLMs_inference_optimize",
+   "StreamingLLM__readme"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh03_peft_compare",
+  "tier": "multihop",
+  "question": "LoRA 和 Adapter-tuning 在参数高效微调上的做法有什么不同？各自适合什么场景？",
+  "reference": "LoRA 在原有权重旁并联一个低秩分解矩阵（A×B），训练时只更新这部分，推理时可以把增量合并回原权重，不增加推理延迟。Adapter-tuning 是在 Transformer 层之间插入小的前馈网络模块，训练这些模块而冻结主干；推理时模块必须保留，因此会带来额外延迟。LoRA 适合对推理延迟敏感的生产场景，Adapter 适合需要频繁切换任务的场景（换 Adapter 即换任务）。",
+  "docs": [
+   "4.lora",
+   "3.adapter-tuning"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh04_ppo_vs_dpo",
+  "tier": "multihop",
+  "question": "PPO 和 DPO 在训练对齐模型时有什么本质区别？为什么说 DPO 更简单？",
+  "reference": "PPO 是强化学习路线：先训练奖励模型（RM），再用 PPO 优化策略，让策略在奖励模型下得分更高，同时用 KL 惩罚防止偏离太远。它需要在线采样、四个模型（策略、参考、奖励、价值），训练不稳定、调参困难。DPO 直接从偏好数据（好回答/坏回答成对）出发，把「奖励模型 + RL」这一步数学等价地化简成一个监督学习目标，不需要单独训练 RM，也不需要在线采样，因此更简单、更稳定。",
+  "docs": [
+   "近端策略优化",
+   "DPO__DPO"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh05_rag_recall",
+  "tier": "multihop",
+  "question": "HYDE 和 RAG-Fusion 都在优化检索召回，它们的思路差别在哪？分别在什么情况下更有用？",
+  "reference": "HYDE 的思路是「先让模型生成一段假设答案，再用这段假设答案去检索」——它解决的是「问题太短、和文档用词不匹配」的语义鸿沟问题。RAG-Fusion 的思路是「把一个问题改写成多个不同角度的子查询，分别检索后融合排序」——它解决的是「单一查询覆盖不全」的召回不足问题。前者改查询的形态，后者改查询的数量。HYDE 适合问答式短查询，RAG-Fusion 适合多面性问题。",
+  "docs": [
+   "RAG_optimization_strategy",
+   "RAG_fusion"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh06_advanced_rag",
+  "tier": "multihop",
+  "question": "Self-RAG 和 GraphRAG 各自解决传统 RAG 的什么缺陷？它们的适用场景有什么区别？",
+  "reference": "Self-RAG 解决的是「检索了但不该用、或用了但没验证」的问题：让模型自己生成反思标记，判断要不要检索、检索到的内容相不相关、答案有没有被支撑，属于「检索质量控制」。GraphRAG 解决的是「碎片化片段无法回答全局性问题」的缺陷：它把文档抽成实体和关系的知识图谱，支持多跳推理和全局摘要，属于「知识结构化」。Self-RAG 适合对答案可靠性要求高的问答，GraphRAG 适合需要跨文档关联和全局理解的问题。",
+  "docs": [
+   "self_rag",
+   "KG-RAG"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh07_rag_eval",
+  "tier": "multihop",
+  "question": "RAG 系统常见的失败模式有哪些？应该用什么指标来评估？请把失败模式和对策/指标对应起来说。",
+  "reference": "常见失败分三阶段：①检索阶段——没召回相关文档、召回了不相关的；②上下文阶段——关键信息被截断、上下文里有多余干扰；③生成阶段——模型忽略上下文、编造内容、答案不完整。对应指标：检索看 recall@k、命中率；上下文看精度与噪声比例；生成看忠实度（faithfulness，答案是否被上下文支撑）、答案相关性。评估要分阶段做，不能只看最终答案对不对。",
+  "docs": [
+   "RAG_Failure",
+   "RAG_valuation"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh08_cot_vs_react",
+  "tier": "multihop",
+  "question": "思维链（CoT）和 ReAct 在让模型推理上的差别是什么？为什么 Agent 更常用 ReAct？",
+  "reference": "CoT 让模型把推理过程一步步写出来，全部在「语言空间」里完成，靠模型自身的知识；它的问题是推理链条可能在中途出错且无法校验。ReAct 把「思考（Reason）」和「行动（Act）」交替进行：先想一步，调用工具拿观察结果，再基于真实结果继续想。区别在于 CoT 是纯生成的推理，ReAct 是与外部环境交互的推理。Agent 更常用 ReAct，因为它需要工具返回的真实信息来支撑下一步决策，不能只靠模型记忆。",
+  "docs": [
+   "思维链（cot）",
+   "大模型agent技术"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh09_hallucination",
+  "tier": "multihop",
+  "question": "大模型幻觉是怎么定义的？它的主要来源有哪些，对应的缓解手段分别是什么？",
+  "reference": "幻觉指模型生成的内容看起来合理但与事实不符、或与给定上下文不一致。来源分几层：①数据层——训练数据本身有噪声、有错误、有知识盲区；②训练层——最大似然目标鼓励「说点什么」而不是「说不知道」，SFT 数据可能引入错误事实；③推理层——解码策略（采样温度）会增加随机性。缓解手段对应：数据上做清洗和质量过滤；训练上引入 RLHF 让模型学会拒答、用检索增强把外部事实接进来；推理上降低温度、加约束解码、做自我一致性校验。",
+  "docs": [
+   "1.大模型幻觉",
+   "2.幻觉来源与缓解"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ },
+ {
+  "id": "mh10_finetune_vs_prompt",
+  "tier": "multihop",
+  "question": "微调和提示工程各自的成本和效果边界在哪？什么情况下应该选微调而不是写更好的 prompt？",
+  "reference": "提示工程成本极低（只改输入），适合快速验证和格式控制，但受限于上下文长度和模型已有能力，复杂任务提升有限。微调成本高：需要标注数据、需要显存（全参微调对显存要求大，PEFT 可降低）、需要训练和评估周期，但它能改变模型的行为倾向和领域知识，效果上限更高。选择标准：如果任务能用清晰的指令和少量示例描述清楚，先做提示工程；如果提示工程已经到位但模型仍系统性犯错（格式、领域术语、风格），或者需要压缩成本（用小模型替代大模型），才值得微调。",
+  "docs": [
+   "1.微调",
+   "2.prompting"
+  ],
+  "source": "agent-runtime-lab/eval/gold_multihop.json",
+  "negative": false
+ }
+]

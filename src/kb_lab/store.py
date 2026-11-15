@@ -7,10 +7,17 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
 from functools import lru_cache
 from typing import Sequence
+
+# 必须在 sentence_transformers 首次 import 之前设好：它在加载权重前会向 HF Hub
+# 查 revision，离线/不通网时会阻塞到超时（实测一次卡 5 分钟以上）。
+# 权重本地有缓存，离线完全够用。
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
+os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 import jieba
 

@@ -116,6 +116,59 @@ def cmd_eval_compare(args) -> int:
     return 0
 
 
+def cmd_agentic(args) -> int:
+    """跑检索策略对比：同一批题，换一次检索 / 迭代检索 / 按题型路由。"""
+    from . import eval_agentic
+
+    store = _store(args.db)
+    if store.count() == 0:
+        print("知识库是空的，先跑 `kb build`", file=sys.stderr)
+        return 1
+    items = json.loads(Path(args.qa).read_text(encoding="utf-8"))
+    if args.limit:
+        items = items[: args.limit]
+
+    configs = [c.strip() for c in args.configs.split(",") if c.strip()]
+    unknown = [c for c in configs if c not in eval_agentic.CONFIGS]
+    if unknown:
+        print(f"未知配置：{unknown}（可选 {list(eval_agentic.CONFIGS)}）", file=sys.stderr)
+        return 1
+
+    reports: dict[str, dict] = {}
+    for name in configs:
+        cfg = eval_agentic.CONFIGS[name]
+        runs = []
+        for r in range(args.repeat):
+            print(f"\n=== {name} 第 {r + 1}/{args.repeat} 轮（{len(items)} 题）===")
+            rows = []
+            for i, item in enumerate(items, 1):
+                row = eval_agentic.run_one(
+                    store, item, cfg, model=args.model, k=args.k, mode=args.mode,
+                    max_rounds=args.max_rounds, use_llm_judge=not args.no_judge,
+                )
+                rows.append(row)
+                print(f"  [{i}/{len(items)}] {row.verdict:<10} 轮{row.rounds} "
+                      f"{row.latency_ms / 1000:5.1f}s {row.tokens:6d}tok  {row.question[:36]}")
+            runs.append(eval_agentic.summarize(rows, name, repeat=args.repeat))
+        reports[name] = eval_agentic.merge_repeats(runs) if len(runs) > 1 else runs[0]
+
+    table = eval_agentic.format_table(reports)
+    print("\n" + table)
+    if args.out:
+        for name, rep in reports.items():
+            path = eval_agentic.save(rep, args.out, name)
+            print(f"明细：{path}")
+            if args.report_out:
+                from . import report_kb
+
+                html_path = Path(args.report_out).with_name(f"{name}.html") if len(reports) > 1 \
+                    else Path(args.report_out)
+                print(f"报告：{report_kb.write(rep, str(html_path), model=args.model or '', title=f'检索评测 · {name}')}")
+        Path(args.out, "compare.md").write_text(table + "\n", encoding="utf-8")
+        print(f"对比表：{Path(args.out, 'compare.md')}")
+    return 0
+
+
 def cmd_serve(args) -> int:
     from .web import create_app
 
@@ -162,6 +215,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--port", type=int, default=5000)
     s.add_argument("--host", default="127.0.0.1")
     s.set_defaults(func=cmd_serve)
+
+    g = sub.add_parser("agentic", help="检索策略对比：一次检索 / 迭代检索 / 路由")
+    g.add_argument("--qa", default="data/qa.json")
+    g.add_argument("--configs", default="once,routed",
+                   help="逗号分隔，可选 " + ", ".join(["once", "agentic-lenient", "agentic-strict",
+                                                        "agentic-llmplan", "routed", "routed-llmplan"]))
+    g.add_argument("--mode", default="hybrid", choices=["hybrid", "vector", "bm25"])
+    g.add_argument("-k", type=int, default=5)
+    g.add_argument("--limit", type=int, default=0)
+    g.add_argument("--repeat", type=int, default=1, help="多轮采样，报中位数和区间")
+    g.add_argument("--max-rounds", type=int, default=3)
+    g.add_argument("--model", default=None, help="覆盖默认模型")
+    g.add_argument("--no-judge", action="store_true", help="不用 LLM 判分（快，但简答题会偏严）")
+    g.add_argument("--out", default="runs/agentic")
+    g.add_argument("--report-out", default="", help="生成 HTML 报告（每个配置一个文件）")
+    g.set_defaults(func=cmd_agentic)
     return ap
 
 
