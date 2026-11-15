@@ -84,32 +84,53 @@ def parse_json_reply(text: str) -> GenerationResult:
 
 
 def chat_meta(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
-              temperature: float = 0.0, timeout: int = 90) -> tuple[str, dict]:
+              temperature: float = 0.0, timeout: int = 120) -> tuple[str, dict]:
     """返回 (content, usage)。usage 缺字段时补 0，不让成本统计因为端点差异挂掉。
 
     单独开一个函数而不是改 chat() 的返回值：chat() 被到处调用，
     改签名会让所有调用点一起坏；加一层薄壳只影响愿意读 usage 的新代码。
+
+    带重试：评测跑一轮要几十次调用，端点偶尔卡到 90 秒以上是常态。
+    不重试的话，这种网络抖动会被记成「答错」，直接污染质量分——
+    实测 3 轮里就有 3 条是这样丢的（g18 / mh06 / mh09），一条就值 0.03 分。
     """
     key = os.environ.get("KB_API_KEY", "")
-    req = urllib.request.Request(
-        base_url.rstrip("/") + "/chat/completions",
-        data=json.dumps(
-            {"model": model, "messages": messages, "temperature": temperature}
-        ).encode(),
-        headers={
-            "Content-Type": "application/json",
-            **({"Authorization": f"Bearer {key}"} if key else {}),
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        payload = json.loads(resp.read())
-    content = payload["choices"][0]["message"].get("content") or ""
-    usage = payload.get("usage") or {}
-    return content, {
-        "prompt_tokens": int(usage.get("prompt_tokens") or 0),
-        "completion_tokens": int(usage.get("completion_tokens") or 0),
-        "total_tokens": int(usage.get("total_tokens") or 0),
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
     }
+    env_timeout = os.environ.get("KB_TIMEOUT")
+    if env_timeout:
+        timeout = int(env_timeout)
+    attempts = int(os.environ.get("KB_RETRIES", "2")) + 1
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            base_url.rstrip("/") + "/chat/completions",
+            data=json.dumps(payload).encode(),
+            headers={
+                "Content-Type": "application/json",
+                **({"Authorization": f"Bearer {key}"} if key else {}),
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read())
+            content = body["choices"][0]["message"].get("content") or ""
+            usage = body.get("usage") or {}
+            return content, {
+                "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                "completion_tokens": int(usage.get("completion_tokens") or 0),
+                "total_tokens": int(usage.get("total_tokens") or 0),
+                "retried": attempt,
+            }
+        except Exception as exc:  # noqa: BLE001 - 超时/连接错误都要重试
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(2 * (attempt + 1))
+    assert last_error is not None
+    raise last_error
 
 
 def chat(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
