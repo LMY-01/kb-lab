@@ -23,7 +23,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from . import agentic, evaluate, generate
+from . import agentic, evaluate
 from .store import KBStore
 
 # 预留配置：每个都能直接跑，方便做消融对比
