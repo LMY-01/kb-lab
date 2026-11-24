@@ -1,10 +1,15 @@
 """离线单测：不联网、不加载模型、不调大模型。"""
 from __future__ import annotations
 
+import io
 import json
+import os
 import sys
+import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -28,6 +33,22 @@ class TestChunking(unittest.TestCase):
         # 相邻块之间应有公共片段（overlap 生效）
         self.assertTrue(any(chunks[i][-5:] in chunks[i + 1] for i in range(len(chunks) - 1)))
 
+    def test_no_duplicate_trailing_overlap_chunk(self):
+        # 刚好在最后一句触发 flush 时，不该把上块尾部的 overlap 单独吐成重复尾块
+        text = "一二三四五六七八九十。甲乙丙丁戊己庚辛壬癸。"
+        chunks = ingest.chunk_text(text, size=22, overlap=11)
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0], text)
+
+    def test_single_sentence_exact_size_does_not_double_next_chunk(self):
+        s1 = "甲" * 19 + "。"
+        s2 = "乙" * 19 + "。"
+        chunks = ingest.chunk_text(s1 + s2, size=20, overlap=5)
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(chunks[0], s1)
+        self.assertTrue(chunks[1].startswith("甲" * 4 + "。"))
+        self.assertLessEqual(len(chunks[1]), 25)
+
     def test_long_sentence_hard_split(self):
         text = "无标点" * 500
         chunks = ingest.chunk_text(text, size=100, overlap=10)
@@ -47,6 +68,19 @@ class TestChunking(unittest.TestCase):
         self.assertIn("正文链接内容", out)
         self.assertIn("列表项", out)
 
+    def test_strip_markdown_fenced_code_removes_lang_tag(self):
+        md = "前文。\n```python\nprint('ok')\n```\n后文。"
+        out = ingest.strip_markdown(md)
+        self.assertNotIn("```", out)
+        self.assertNotIn("python", out)
+        self.assertIn("print('ok')", out)
+
+    def test_ingest_missing_path_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "does_not_exist"
+            with self.assertRaises(FileNotFoundError):
+                ingest.ingest_paths([missing])
+
     def test_chunk_document_keeps_page(self):
         doc = ingest.Document(
             doc_id="d1",
@@ -64,15 +98,22 @@ class TestBM25(unittest.TestCase):
         bm = BM25(docs)
         scores = bm.scores(tokenize("向量检索"))
         self.assertGreater(scores[0], scores[1])
+        self.assertEqual(scores[1], 0.0)
 
     def test_unseen_term_scores_zero(self):
         bm = BM25([tokenize("苹果 香蕉")])
         self.assertEqual(bm.scores(tokenize("拖拉机")), [0.0])
 
-    def test_rrf_prefers_docs_in_both_lists(self):
+    def test_empty_corpus_or_query(self):
+        self.assertEqual(BM25([]).scores(["向量"]), [])
+        self.assertEqual(BM25([tokenize("向量")]).scores([]), [0.0])
+
+    def test_rrf_prefers_docs_in_both_lists_and_respects_weights(self):
         fused = rrf([["a", "b", "c"], ["c", "b", "d"]])
         self.assertGreater(fused["b"], fused["a"])
         self.assertGreater(fused["c"], fused["d"])
+        weighted = rrf([["a"], ["b"]], weights=[1.0, 2.0])
+        self.assertGreater(weighted["b"], weighted["a"])
 
 
 class TestGeneration(unittest.TestCase):
@@ -115,6 +156,45 @@ class TestGeneration(unittest.TestCase):
         self.assertIn("[c1]", ctx)
         self.assertIn("教材.pdf p.3", ctx)
 
+    def test_dynamic_env_endpoint_and_no_retry_on_400(self):
+        err400 = urllib.error.HTTPError(
+            "http://example.test/v1/chat/completions", 400, "Bad Request", {}, io.BytesIO(b'{"err":"bad"}')
+        )
+        seen_urls = []
+
+        def fake_open(req, timeout=0):
+            seen_urls.append((req.full_url, json.loads(req.data.decode())["model"]))
+            raise err400
+
+        with mock.patch.dict(os.environ, {"KB_BASE_URL": "http://env.test/v1", "KB_MODEL": "env-model", "KB_RETRIES": "2"}):
+            with mock.patch("urllib.request.urlopen", side_effect=fake_open):
+                with mock.patch("time.sleep") as sleep_mock:
+                    with self.assertRaises(RuntimeError) as ctx:
+                        generate.chat_meta([{"role": "user", "content": "hi"}])
+        self.assertEqual(len(seen_urls), 1)  # 400 不应重试
+        self.assertEqual(seen_urls[0], ("http://env.test/v1/chat/completions", "env-model"))
+        self.assertIn("400", str(ctx.exception))
+        sleep_mock.assert_not_called()
+
+    def test_retries_on_503_then_succeeds(self):
+        err503 = urllib.error.HTTPError(
+            "http://example.test/v1/chat/completions", 503, "Unavailable", {}, io.BytesIO(b"busy")
+        )
+        ok_resp = mock.MagicMock()
+        ok_resp.__enter__.return_value = ok_resp
+        ok_resp.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"total_tokens": 12},
+        }).encode()
+
+        with mock.patch.dict(os.environ, {"KB_RETRIES": "2"}):
+            with mock.patch("urllib.request.urlopen", side_effect=[err503, ok_resp]):
+                with mock.patch("time.sleep") as sleep_mock:
+                    content, usage = generate.chat_meta([{"role": "user", "content": "hi"}])
+        self.assertEqual(content, "ok")
+        self.assertEqual(usage["retried"], 1)
+        sleep_mock.assert_called_once()
+
 
 class TestEvaluation(unittest.TestCase):
     def test_judge_correct_partial_wrong(self):
@@ -133,11 +213,13 @@ class TestEvaluation(unittest.TestCase):
         self.assertIn(evaluate.judge(short, ref, False), ("correct", "partial"))
         self.assertGreater(evaluate.overlap_f1(ref, "Wei 等人 2022 年"), 0.3)
 
-    def test_attribute_blames_retrieval_when_missed(self):
+    def test_attribute_blames_retrieval_when_missed_and_preserves_error(self):
         row = evaluate.ItemResult(question="q", reference="r", negative=False, hit=False, verdict="wrong")
         self.assertEqual(evaluate.attribute(row, generate.GenerationResult()), "retrieval_miss")
         row.hit = True
         self.assertEqual(evaluate.attribute(row, generate.GenerationResult()), "generation")
+        row.verdict = "error"
+        self.assertEqual(evaluate.attribute(row, generate.GenerationResult(ok=False)), "error")
 
     def test_judge_negative(self):
         silent = generate.GenerationResult(answer=None)
@@ -194,8 +276,14 @@ class TestCliParser(unittest.TestCase):
 
         p = build_parser()
         self.assertEqual(p.parse_args(["build", "data/docs", "--reset"]).reset, True)
-        self.assertEqual(p.parse_args(["ask", "问题", "-k", "8"]).k, 8)
+        ask_args = p.parse_args(["ask", "问题", "-k", "8", "--strategy", "agentic", "--json"])
+        self.assertEqual(ask_args.k, 8)
+        self.assertEqual(ask_args.strategy, "agentic")
+        self.assertTrue(ask_args.json)
         self.assertEqual(p.parse_args(["eval", "--mode", "bm25"]).mode, "bm25")
+        self.assertEqual(p.parse_args(["docs"]).cmd, "docs")
+        self.assertEqual(p.parse_args(["delete", "a.md"]).target, "a.md")
+        self.assertEqual(p.parse_args(["report", "r.json", "--out", "r.html"]).out, "r.html")
         with self.assertRaises(SystemExit):
             p.parse_args(["eval", "--mode", "unknown"])
 

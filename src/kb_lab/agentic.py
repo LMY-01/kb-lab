@@ -95,7 +95,8 @@ def _preview(chunk: Chunk, limit: int = 110) -> str:
 
 
 def self_check(question: str, pool: list[Chunk], model: str | None = None,
-               stance: str = "lenient", timeout: int = 60) -> tuple[dict, int]:
+               stance: str = "lenient", timeout: int = 60,
+               base_url: str | None = None) -> tuple[dict, int]:
     """让模型看摘要判断够不够。返回 (判定, 消耗 token)。
 
     只看摘要不看全文是刻意的：把全文喂进去，自检本身就变成了一次昂贵的生成，
@@ -114,7 +115,12 @@ def self_check(question: str, pool: list[Chunk], model: str | None = None,
         {"role": "user", "content": f"【问题】\n{question}\n\n【已检索到的资料】\n" + "\n".join(lines)},
     ]
     try:
-        raw, usage = generate.chat_meta(messages, model=model, timeout=timeout) if model else generate.chat_meta(messages, timeout=timeout)
+        raw, usage = generate.chat_meta(
+            messages,
+            base_url=base_url,
+            model=model,
+            timeout=timeout,
+        )
     except Exception as exc:  # noqa: BLE001 - 自检失败降级成「继续检索」，不能整条挂掉
         return {"enough": False, "missing": f"自检失败: {exc}", "queries": [], "failed": True}, 0
 
@@ -151,6 +157,7 @@ class AgenticSearch:
         budget_tokens: int = 80_000,
         stance: str = "lenient",
         max_docs_cap: int = 3,
+        base_url: str | None = None,
     ) -> None:
         self.store = store
         self.k = k
@@ -163,6 +170,7 @@ class AgenticSearch:
         self.budget_tokens = budget_tokens
         self.stance = stance
         self.max_docs_cap = max_docs_cap
+        self.base_url = base_url
 
     def search_once(self, question: str, generate_answer: bool = True) -> AgenticResult:
         """对照组：一次性检索（等同 kb-lab 原有行为）。"""
@@ -171,8 +179,8 @@ class AgenticSearch:
         chunks = [c for c, _ in hits]
         scores = {c.id: s for c, s in hits}
         result = None
-        if generate_answer and chunks:
-            result = generate.answer(question, chunks, model=self.model) if self.model else generate.answer(question, chunks)
+        if generate_answer:
+            result = generate.answer(question, chunks, base_url=self.base_url, model=self.model)
         return AgenticResult(
             question=question,
             plan=planning.Plan(original=question, subqueries=[question], method="none"),
@@ -187,9 +195,11 @@ class AgenticSearch:
             stop_reason="single_pass",
         )
 
-    def run(self, question: str, generate_answer: bool = True) -> AgenticResult:
+    def run(self, question: str, generate_answer: bool = True,
+            planned: planning.Plan | None = None) -> AgenticResult:
         started = time.time()
-        planned = planning.plan(question, planner=self.planner, model=self.model)
+        if planned is None:
+            planned = planning.plan(question, planner=self.planner, model=self.model)
         queue: list[str] = list(planned.subqueries)
         seen_queries: set[str] = set()
 
@@ -228,7 +238,10 @@ class AgenticSearch:
 
             exhausted = len(rounds) + 1 >= self.max_rounds
             if self.check and not exhausted and pool:
-                verdict, used = self_check(question, list(pool.values()), model=self.model, stance=self.stance)
+                verdict, used = self_check(
+                    question, list(pool.values()), model=self.model, stance=self.stance,
+                    base_url=self.base_url,
+                )
                 total_tokens += used
                 record.tokens = used
                 if verdict.get("failed"):
@@ -294,8 +307,8 @@ class AgenticSearch:
         chunks = picked
 
         result = None
-        if generate_answer and chunks:
-            result = generate.answer(question, chunks, model=self.model) if self.model else generate.answer(question, chunks)
+        if generate_answer:
+            result = generate.answer(question, chunks, base_url=self.base_url, model=self.model)
             citations = generate.check_citations(result, chunks)
         else:
             citations = []
@@ -317,15 +330,15 @@ class AgenticSearch:
 
 
 def oracle_cover(chunks: list[Chunk], reference: str, threshold: float = 0.6) -> float:
-    """离线诊断用：用参考答案算「上下文最多能覆盖多少」。
+    """离线诊断用：用参考答案算「上下文最多能覆盖多少（并集覆盖）」。
 
     这不是可上线策略——线上没有参考答案。它只回答一个问题：
     「这题的失分是检索没拿到，还是拿到了没答对」。报告里必须标成 oracle。
     """
     from .evaluate import coverage, key_terms
 
+    del threshold  # 保留参数签名兼容调用方
     ref_terms = key_terms(reference)
-    if not ref_terms:
+    if not ref_terms or not chunks:
         return 0.0
-    best = max((coverage(ref_terms, c.text) for c in chunks), default=0.0)
-    return round(best, 3)
+    return round(coverage(ref_terms, " ".join(c.text for c in chunks)), 3)

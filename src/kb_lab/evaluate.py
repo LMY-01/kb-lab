@@ -11,7 +11,6 @@ recall 低 + 答错 = 检索问题，改 prompt 救不了。这是最容易踩�
 from __future__ import annotations
 
 import json
-import re
 import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
@@ -106,6 +105,10 @@ def judge(result: generate.GenerationResult, reference: str | None, negative: bo
 
 def attribute(row: "ItemResult", res: generate.GenerationResult) -> str:
     """错在哪：检索没召回 vs 召回了但答错。这两个的修法完全不同。"""
+    if row.verdict == "error":
+        return "error"
+    if row.verdict == "unjudged":
+        return "unjudged"
     if row.negative:
         return "ok" if row.verdict == "refuse_ok" else "refusal_miss"
     if row.verdict == "correct":
@@ -125,7 +128,13 @@ JUDGE_SYSTEM = """你是严格的阅卷人。判断【模型答案】是否回�
 只输出 JSON：{"verdict":"correct|partial|wrong","why":"一句话理由"}"""
 
 
-def llm_judge(question: str, reference: str, answer: str, model: str | None = None) -> tuple[str, str]:
+def llm_judge(
+    question: str,
+    reference: str,
+    answer: str,
+    model: str | None = None,
+    base_url: str | None = None,
+) -> tuple[str, str]:
     """用模型判分，替代要点词匹配。简答题、同义改写多的时候必须用它。"""
     try:
         raw = generate.chat(
@@ -134,7 +143,8 @@ def llm_judge(question: str, reference: str, answer: str, model: str | None = No
                 {"role": "user", "content":
                     f"【问题】{question}\n\n【参考答案】{reference}\n\n【模型答案】{answer}"},
             ],
-            **({"model": model} if model else {}),
+            base_url=base_url,
+            model=model,
         )
         start, end = raw.find("{"), raw.rfind("}")
         if start == -1 or end == -1:
@@ -154,6 +164,7 @@ def evaluate(
     model: str | None = None,
     use_llm: bool = True,
     use_llm_judge: bool = False,
+    base_url: str | None = None,
 ) -> dict:
     rows: list[ItemResult] = []
     for item in qa_items:
@@ -181,14 +192,13 @@ def evaluate(
             row.hit = None  # type: ignore[assignment]
 
         if use_llm:
-            kwargs = {"model": model} if model else {}
-            res = generate.answer(q, [c for c, _ in retrieved], **kwargs)
+            res = generate.answer(q, [c for c, _ in retrieved], base_url=base_url, model=model)
             row.answer = res.answer
             row.error = res.error
             if not res.ok:
                 row.verdict = "error"
             elif use_llm_judge and ref and not negative and res.answer:
-                row.verdict, row.judge_note = llm_judge(q, ref, str(res.answer), model)
+                row.verdict, row.judge_note = llm_judge(q, ref, str(res.answer), model=model, base_url=base_url)
             else:
                 row.verdict = judge(res, ref, negative)
             checks = generate.check_citations(res, [c for c, _ in retrieved])
@@ -205,7 +215,7 @@ def evaluate(
 
 
 def summarize(rows: list[ItemResult], k: int, mode: str) -> dict:
-    pos = [r for r in rows if not r.negative]
+    pos = [r for r in rows if not r.negative and r.reference]
     neg = [r for r in rows if r.negative]
     judged = [r for r in rows if r.verdict not in ("retrieval_only", "error", "unjudged")]
 
@@ -226,6 +236,7 @@ def summarize(rows: list[ItemResult], k: int, mode: str) -> dict:
         "retrieval_miss": sum(1 for r in rows if r.attribution == "retrieval_miss"),
         "generation": sum(1 for r in rows if r.attribution == "generation"),
         "refusal_miss": sum(1 for r in rows if r.attribution == "refusal_miss"),
+        "error": sum(1 for r in rows if r.attribution == "error"),
     }
     return {
         "config": {"k": k, "mode": mode, "items": len(rows), "positive": len(pos), "negative": len(neg)},

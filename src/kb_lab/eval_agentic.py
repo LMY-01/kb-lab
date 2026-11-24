@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import statistics
 import time
@@ -75,6 +76,7 @@ class Row:
     subqueries: list[str] = field(default_factory=list)
     stages: list[dict] = field(default_factory=list)
     error: str = ""
+    requery_new_chunks: int | None = None
 
 
 def _stage(name: str, verdict: str, note: str = "") -> dict:
@@ -87,8 +89,11 @@ def _stage_verdicts(row: Row, planned_multi: bool, round_checks: list[str]) -> l
 
     # 1. 拆查询：多跳题该拆，单跳题不该被硬拆
     if not planned_multi:
-        stages.append(_stage("plan", "pass" if row.rounds <= 1 else "warn",
-                             f"单跳题跑了 {row.rounds} 轮"))
+        if row.tier == "multihop" and not row.negative:
+            stages.append(_stage("plan", "fail", "多跳题未拆出子查询"))
+        else:
+            stages.append(_stage("plan", "pass" if row.rounds <= 1 else "warn",
+                                 f"单跳题跑了 {row.rounds} 轮"))
     else:
         stages.append(_stage("plan", "pass" if len(row.subqueries) > 1 else "fail",
                              f"拆出 {len(row.subqueries)} 条"))
@@ -106,12 +111,13 @@ def _stage_verdicts(row: Row, planned_multi: bool, round_checks: list[str]) -> l
     stages.append(_stage("coverage", "fail" if failed else ("n/a" if skipped else "pass"),
                          "自检异常" if failed else ("未启用" if skipped else "已判定")))
 
-    # 4. 补检增益：多轮之后有没有真的捞到新东西
+    # 4. 补检增益：只统计第 2 轮及之后的增量，防止首轮命中掩盖补检无效
     if row.rounds <= 1:
         stages.append(_stage("requery", "n/a", "单轮"))
     else:
-        stages.append(_stage("requery", "pass" if row.new_chunks > 0 else "warn",
-                             f"新增 {row.new_chunks} 块"))
+        gain = row.new_chunks if row.requery_new_chunks is None else row.requery_new_chunks
+        stages.append(_stage("requery", "pass" if gain > 0 else "warn",
+                             f"补检新增 {gain} 块"))
 
     # 5. 上下文覆盖：合并去重后的上下文够不够（不够就是检索的锅，改 prompt 没用）
     if row.negative:
@@ -157,7 +163,7 @@ def run_one(store: KBStore, item: dict, cfg: dict, model: str | None = None,
     question = item["question"]
     reference = item.get("reference") or item.get("answer")
     negative = bool(item.get("negative", item.get("unanswerable", False)))
-    qid = item.get("id") or f"q{abs(hash(question)) % 10000}"
+    qid = item.get("id") or f"q{hashlib.sha256(question.encode('utf-8')).hexdigest()[:6]}"
 
     searcher = agentic.AgenticSearch(
         store, k=k, mode=mode, planner=cfg.get("planner", "rule"),
@@ -184,6 +190,7 @@ def run_one(store: KBStore, item: dict, cfg: dict, model: str | None = None,
         rounds=out.search_calls,
         stop_reason=out.stop_reason,
         new_chunks=sum(r.new_chunks for r in out.rounds),
+        requery_new_chunks=sum(r.new_chunks for r in out.rounds[1:]),
         context_chunks=len(out.chunks),
         context_docs=len({c.source for c in out.chunks}),
         tokens=out.total_tokens,
@@ -312,20 +319,30 @@ def merge_repeats(reports: list[dict]) -> dict:
     """多轮采样：报中位数 + 区间。单轮数字不能对外引用，这是 P1 踩过的坑。"""
     if not reports:
         return {}
-    base = json.loads(json.dumps(reports[0]))
     if len(reports) < 2:
+        base = json.loads(json.dumps(reports[0]))
         # 单轮不报区间：区间宽度 0 会被误读成「很稳」，实际是没采样。
         base["repeat"] = 1
         return base
-    keys = ("quality", "recall@k", "correct", "cite")
+
+    # 选质量分居中的那一轮作为代表，避免固定取首轮带入极端样本的逐题卡片
+    ranked = sorted(
+        reports,
+        key=lambda r: (r.get("scores", {}).get("quality") is not None, r.get("scores", {}).get("quality") or 0.0),
+    )
+    base = json.loads(json.dumps(ranked[len(ranked) // 2]))
+
+    interval_keys = ("quality", "recall@k", "correct", "cite")
+    all_score_keys = ("quality", "recall@k", "correct", "partial", "wrong", "cite", "refuse_ok")
     intervals: dict[str, dict] = {}
-    for key in keys:
+    for key in all_score_keys:
         vals = [r["scores"].get(key) for r in reports if r["scores"].get(key) is not None]
         if vals:
             base["scores"][key] = round(statistics.median(vals), 4)
-            intervals[key] = {"min": round(min(vals), 4), "max": round(max(vals), 4),
-                              "width": round(max(vals) - min(vals), 4)}
-    for key in ("latency_p50_s", "latency_p95_s", "tokens_p50", "rounds_mean"):
+            if key in interval_keys:
+                intervals[key] = {"min": round(min(vals), 4), "max": round(max(vals), 4),
+                                  "width": round(max(vals) - min(vals), 4)}
+    for key in ("latency_p50_s", "latency_p95_s", "tokens_p50", "tokens_mean", "rounds_mean", "docs_mean"):
         vals = [r["ops"].get(key) for r in reports if r["ops"].get(key) is not None]
         if vals:
             base["ops"][key] = round(statistics.median(vals), 2)
@@ -347,7 +364,6 @@ def save(report: dict, out_dir: str | Path, name: str | None = None) -> Path:
 def format_table(reports: dict[str, dict]) -> str:
     """命令行和 README 共用的对比表。"""
     cols = ["quality", "recall@k", "correct", "cite"]
-    ops = ["rounds_mean", "latency_p50_s", "latency_p95_s", "tokens_p50"]
     head = "| 配置 | 质量分 | recall | 答对 | 引用 | 轮数 | P50 | P95 | token |"
     lines = [head, "|" + "---|" * 9]
     for name, rep in reports.items():

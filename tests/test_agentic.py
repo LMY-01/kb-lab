@@ -1,18 +1,20 @@
 """Agentic 检索层的离线单测：不联网、不加载 embedding、不调大模型。
 
 覆盖的是「会在没人看着的时候悄悄错掉」的那几处：
-拆查询的边界、题型路由、合并时的预算分配、阶段判定、以及跨文档覆盖的度量。
+拆查询的边界、题型路由、自检停条件、合并时的预算分配、阶段判定、以及跨文档覆盖的度量。
 这几处一旦错了，报告上的数字仍然长得很好看——所以必须有断言钉住。
 """
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from kb_lab import eval_agentic, plan as planning, route as routing
+from kb_lab import agentic, eval_agentic, plan as planning, report_kb, route as routing
 from kb_lab.agentic import AgenticSearch
 from kb_lab.ingest import Chunk
 
@@ -77,6 +79,22 @@ class TestRoute(unittest.TestCase):
         self.assertEqual(info["kind"], "multi")
         self.assertTrue(info["reason"])
 
+    def test_route_and_routed_search_call_plan_once(self):
+        with mock.patch("kb_lab.plan.plan", wraps=planning.plan) as spy:
+            routing.route("PPO 和 DPO 的区别是什么", planner="rule")
+            self.assertEqual(spy.call_count, 1)
+
+            spy.reset_mock()
+            store = FakeStore({
+                "PPO 和 DPO 的区别是什么": [chunk("a", "ppo.md", "PPO")],
+                "PPO 区别": [chunk("b", "ppo.md", "PPO2")],
+                "DPO 区别": [chunk("c", "dpo.md", "DPO")],
+            })
+            searcher = AgenticSearch(store, max_rounds=2, check=False, planner="rule")
+            out = routing.RoutedSearch(searcher, planner="rule").run("PPO 和 DPO 的区别是什么", generate_answer=False)
+            self.assertEqual(spy.call_count, 1)
+            self.assertEqual(out.route, "multi")
+
 
 class TestAgenticLoop(unittest.TestCase):
     def test_stops_at_max_rounds(self):
@@ -87,6 +105,38 @@ class TestAgenticLoop(unittest.TestCase):
         out = searcher.run("甲 和 乙 的区别", generate_answer=False)
         self.assertEqual(out.search_calls, 2)
         self.assertEqual(out.stop_reason, "max_rounds")
+
+    def test_stops_early_when_self_check_says_enough(self):
+        store = FakeStore({"甲 和 乙 的区别": [chunk("a", "d.md", "内容")], "甲 区别": [chunk("b", "d2.md", "b")]})
+        searcher = AgenticSearch(store, max_rounds=3, check=True, planner="rule")
+        with mock.patch("kb_lab.generate.chat_meta", return_value=('{"enough": true, "missing": "", "queries": []}', {"total_tokens": 33})):
+            out = searcher.run("甲 和 乙 的区别", generate_answer=False)
+        self.assertEqual(out.stop_reason, "enough")
+        self.assertEqual(out.search_calls, 1)
+        self.assertEqual(out.tokens, 33)
+
+    def test_stops_after_two_stalled_rounds_and_degrades_failed_check(self):
+        c1 = chunk("c1", "d1.md", "重复块")
+        store = FakeStore({"甲 和 乙 的区别": [c1], "甲 区别": [c1], "乙 区别": [c1]})
+        searcher = AgenticSearch(store, max_rounds=4, check=True, planner="rule")
+        with mock.patch("kb_lab.generate.chat_meta", side_effect=RuntimeError("boom")):
+            out = searcher.run("甲 和 乙 的区别", generate_answer=False)
+        self.assertEqual(out.stop_reason, "no_new_chunks")
+        self.assertEqual(out.search_calls, 3)
+        self.assertEqual(out.rounds[0].check, "failed")
+
+    def test_empty_retrieval_returns_valid_refusal_result(self):
+        store = FakeStore({})
+        searcher = AgenticSearch(store, planner="none", check=False)
+        out_once = searcher.search_once("不存在的问题", generate_answer=True)
+        self.assertIsNotNone(out_once.result)
+        self.assertTrue(out_once.result.ok)
+        self.assertIsNone(out_once.result.answer)
+
+        out_run = searcher.run("不存在的问题", generate_answer=True)
+        self.assertIsNotNone(out_run.result)
+        self.assertTrue(out_run.result.ok)
+        self.assertIsNone(out_run.result.answer)
 
     def test_context_keeps_first_round_hits(self):
         # 首轮命中的块必须留在上下文里，不能被后续轮次挤掉（mh07 踩过的坑）
@@ -114,6 +164,13 @@ class TestAgenticLoop(unittest.TestCase):
         out = searcher.search_once("q", generate_answer=False)
         self.assertEqual(out.search_calls, 1)
         self.assertEqual(out.stop_reason, "single_pass")
+
+    def test_oracle_cover_uses_union(self):
+        reference = "PagedAttention 用分页管理 KV cache 消除显存碎片；StreamingLLM 用滑动窗口加注意力汇点处理超长序列"
+        c1 = chunk("c1", "a.md", "PagedAttention 将 KV cache 分页管理，消除显存碎片")
+        c2 = chunk("c2", "b.md", "StreamingLLM 用滑动窗口和注意力汇点处理超长序列")
+        union_cov = agentic.oracle_cover([c1, c2], reference)
+        self.assertGreater(union_cov, 0.6)
 
 
 class TestCoverageMetric(unittest.TestCase):
@@ -148,6 +205,21 @@ class TestStageVerdicts(unittest.TestCase):
         self.assertEqual(verdicts["context"], "pass")
         self.assertEqual(verdicts["cite"], "pass")
 
+    def test_requery_warns_when_round2_adds_zero_chunks(self):
+        # 首轮拿到 3 块但第 2 轮 0 新增时，requery 应判 warn，不能被首轮命中掩盖
+        stages = eval_agentic._stage_verdicts(
+            self._row(rounds=2, new_chunks=3, requery_new_chunks=0), True, ["need_more", "skipped"]
+        )
+        verdicts = {s["name"]: s["verdict"] for s in stages}
+        self.assertEqual(verdicts["requery"], "warn")
+
+    def test_multihop_unsplit_marked_fail_in_plan_stage(self):
+        stages = eval_agentic._stage_verdicts(
+            self._row(tier="multihop", subqueries=["只有一个问题"]), False, ["skipped"]
+        )
+        verdicts = {s["name"]: s["verdict"] for s in stages}
+        self.assertEqual(verdicts["plan"], "fail")
+
     def test_retrieval_miss_marked_fail(self):
         stages = eval_agentic._stage_verdicts(
             self._row(recall_cover=0.2, first_cover=0.2, verdict="wrong"), False, ["enough"])
@@ -176,28 +248,51 @@ class TestStageVerdicts(unittest.TestCase):
         self.assertEqual([s["name"] for s in stages], [n for n, _ in eval_agentic.STAGES])
 
 
-class TestMergeRepeats(unittest.TestCase):
-    def _report(self, quality, latency):
+class TestMergeRepeatsAndReport(unittest.TestCase):
+    def _report(self, quality, latency, marker="r0"):
         return {
             "config": "routed",
-            "scores": {"quality": quality, "recall": 0.8, "correct": 0.7, "cite": 1.0},
+            "scores": {"quality": quality, "recall@k": 0.8, "correct": 0.7, "partial": 0.1, "wrong": 0.2, "cite": 1.0},
             "ops": {"latency_p50_s": latency, "latency_p95_s": latency * 1.5,
-                    "tokens_p50": 5000, "rounds_mean": 2.0},
-            "rows": [],
+                    "tokens_p50": 5000, "tokens_mean": 5200, "rounds_mean": 2.0, "docs_mean": 2.5},
+            "rows": [{"qid": marker, "verdict": "correct", "question": "q", "stages": []}],
             "stages": {},
         }
 
-    def test_median_and_interval(self):
+    def test_median_and_interval_picks_median_run(self):
         merged = eval_agentic.merge_repeats([
-            self._report(0.60, 12.0), self._report(0.70, 14.0), self._report(0.65, 13.0)])
+            self._report(0.60, 12.0, "low"),
+            self._report(0.70, 14.0, "high"),
+            self._report(0.65, 13.0, "mid"),
+        ])
         self.assertEqual(merged["scores"]["quality"], 0.65)
         self.assertEqual(merged["intervals"]["quality"]["min"], 0.60)
         self.assertEqual(merged["intervals"]["quality"]["max"], 0.70)
+        self.assertEqual(merged["rows"][0]["qid"], "mid")
         self.assertEqual(merged["repeat"], 3)
 
     def test_single_run_has_no_interval(self):
         merged = eval_agentic.merge_repeats([self._report(0.5, 10.0)])
         self.assertNotIn("quality", merged.get("intervals") or {})
+
+    def test_report_renders_recall_and_escapes_single_quotes(self):
+        rep = self._report(0.8, 4.0)
+        rep["rows"] = [{
+            "qid": "g01",
+            "verdict": "wrong",
+            "question": "q",
+            "answer": "bad",
+            "reference": "ref",
+            "judge_note": "漏了重点",
+            "stages": [{"name": "plan", "verdict": "warn", "note": "x' onclick='alert(1)"}],
+        }]
+        rep["stages"] = {"plan": {"label": "拆查询", "pass": 0, "warn": 1, "fail": 0, "n/a": 0}}
+        html_doc = report_kb.render(rep)
+        self.assertIn("0.800", html_doc)
+        self.assertNotIn("onclick='alert", html_doc)
+        self.assertIn("&#x27;", html_doc)
+        self.assertIn("漏了重点", html_doc)
+        self.assertIn(".compare{display:grid", html_doc)
 
 
 class TestConfigs(unittest.TestCase):

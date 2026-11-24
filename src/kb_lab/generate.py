@@ -83,7 +83,16 @@ def parse_json_reply(text: str) -> GenerationResult:
     )
 
 
-def chat_meta(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
+_RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+def _resolve_endpoint(base_url: str | None, model: str | None) -> tuple[str, str]:
+    resolved_base = base_url or os.environ.get("KB_BASE_URL") or DEFAULT_BASE
+    resolved_model = model or os.environ.get("KB_MODEL") or DEFAULT_MODEL
+    return resolved_base, resolved_model
+
+
+def chat_meta(messages: list[dict], base_url: str | None = None, model: str | None = None,
               temperature: float = 0.0, timeout: int = 120) -> tuple[str, dict]:
     """返回 (content, usage)。usage 缺字段时补 0，不让成本统计因为端点差异挂掉。
 
@@ -94,20 +103,21 @@ def chat_meta(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = D
     不重试的话，这种网络抖动会被记成「答错」，直接污染质量分——
     实测 3 轮里就有 3 条是这样丢的（g18 / mh06 / mh09），一条就值 0.03 分。
     """
+    resolved_base, resolved_model = _resolve_endpoint(base_url, model)
     key = os.environ.get("KB_API_KEY", "")
     payload = {
-        "model": model,
+        "model": resolved_model,
         "messages": messages,
         "temperature": temperature,
     }
     env_timeout = os.environ.get("KB_TIMEOUT")
     if env_timeout:
         timeout = int(env_timeout)
-    attempts = int(os.environ.get("KB_RETRIES", "2")) + 1
+    attempts = max(0, int(os.environ.get("KB_RETRIES", "2"))) + 1
     last_error: Exception | None = None
     for attempt in range(attempts):
         req = urllib.request.Request(
-            base_url.rstrip("/") + "/chat/completions",
+            resolved_base.rstrip("/") + "/chat/completions",
             data=json.dumps(payload).encode(),
             headers={
                 "Content-Type": "application/json",
@@ -125,15 +135,24 @@ def chat_meta(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = D
                 "total_tokens": int(usage.get("total_tokens") or 0),
                 "retried": attempt,
             }
-        except Exception as exc:  # noqa: BLE001 - 超时/连接错误都要重试
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="ignore")[:240].strip()
+            except Exception:
+                pass
+            if exc.code not in _RETRYABLE_STATUS:
+                raise RuntimeError(f"HTTP {exc.code} {exc.reason}" + (f": {detail}" if detail else "")) from exc
+            last_error = RuntimeError(f"HTTP {exc.code} {exc.reason}" + (f": {detail}" if detail else ""))
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as exc:
             last_error = exc
-            if attempt + 1 < attempts:
-                time.sleep(2 * (attempt + 1))
+        if attempt + 1 < attempts:
+            time.sleep(2 * (attempt + 1))
     assert last_error is not None
     raise last_error
 
 
-def chat(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAULT_MODEL,
+def chat(messages: list[dict], base_url: str | None = None, model: str | None = None,
          temperature: float = 0.0, timeout: int = 90) -> str:
     return chat_meta(messages, base_url=base_url, model=model,
                      temperature=temperature, timeout=timeout)[0]
@@ -142,8 +161,8 @@ def chat(messages: list[dict], base_url: str = DEFAULT_BASE, model: str = DEFAUL
 def answer(
     question: str,
     chunks: list[Chunk],
-    base_url: str = DEFAULT_BASE,
-    model: str = DEFAULT_MODEL,
+    base_url: str | None = None,
+    model: str | None = None,
 ) -> GenerationResult:
     if not chunks:
         return GenerationResult(answer=None, reason="没有检索到相关资料", ok=True)
@@ -159,10 +178,7 @@ def answer(
     ]
     started = time.time()
     try:
-        if model:
-            raw, usage = chat_meta(messages, base_url=base_url, model=model)
-        else:
-            raw, usage = chat_meta(messages, base_url=base_url)
+        raw, usage = chat_meta(messages, base_url=base_url, model=model)
     except urllib.error.URLError as exc:
         return GenerationResult(ok=False, error=f"端点不可达: {exc}", latency_ms=int((time.time() - started) * 1000))
     except Exception as exc:  # noqa: BLE001 - 端点异常统一降级成结果对象

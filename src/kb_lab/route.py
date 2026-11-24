@@ -13,35 +13,41 @@ from __future__ import annotations
 
 from . import plan as planning
 
-# 明确的多跳信号：出现任一就走迭代检索
+# 明确的多跳信号：出现任一就走迭代检索（统一用小写匹配）
 MULTI_CUES = (
     "分别", "各自", "对比", "区别", "差异", "相比", "优劣", "哪个", "谁更",
-    "以及", "另外", "和", "与", "跟", "vs", "VS",
+    "以及", "另外", "和", "与", "跟", "vs",
 )
 
 
-def classify(question: str, planner: str = "rule") -> str:
+def _classify_from_plan(question: str, planned: planning.Plan) -> tuple[str, str]:
+    """根据规划结果和线索词一次判定单跳/多跳，避免重复调用 planner。"""
+    if planned.is_multi:
+        return "multi", "拆出多条查询"
+    lowered = question.lower()
+    if any(cue in lowered for cue in MULTI_CUES):
+        return "multi", "命中多跳线索词"
+    return "single", "无多跳信号"
+
+
+def classify(question: str, planner: str = "rule", model: str | None = None) -> str:
     """返回 'single' 或 'multi'。
 
     判断顺序：先看规划能不能拆出多条查询（最可靠的结构信号），
     再退回线索词匹配（兜住"X 和 Y 的差别"这种拆不干净的句式）。
     """
-    if planning.plan(question, planner=planner).is_multi:
-        return "multi"
-    lowered = question.lower()
-    if any(cue in lowered for cue in MULTI_CUES):
-        return "multi"
-    return "single"
+    return route(question, planner=planner, model=model)["kind"]
 
 
-def route(question: str, planner: str = "rule") -> dict:
+def route(question: str, planner: str = "rule", model: str | None = None) -> dict:
     """带解释的路由结果——评测报告里要能看出"为什么走了这条路"。"""
-    kind = classify(question, planner=planner)
-    planned = planning.plan(question, planner=planner)
+    planned = planning.plan(question, planner=planner, model=model)
+    kind, reason = _classify_from_plan(question, planned)
     return {
         "kind": kind,
         "subqueries": planned.subqueries,
-        "reason": "拆出多条查询" if planned.is_multi else ("命中多跳线索词" if kind == "multi" else "无多跳信号"),
+        "reason": reason,
+        "plan": planned,
     }
 
 
@@ -57,10 +63,15 @@ class RoutedSearch:
         self.planner = planner
 
     def run(self, question: str, generate_answer: bool = True):
-        decision = route(question, planner=self.planner)
+        model = getattr(self.searcher, "model", None)
+        decision = route(question, planner=self.planner, model=model)
         if decision["kind"] == "single":
             out = self.searcher.search_once(question, generate_answer=generate_answer)
         else:
-            out = self.searcher.run(question, generate_answer=generate_answer)
+            out = self.searcher.run(
+                question,
+                generate_answer=generate_answer,
+                planned=decision["plan"],
+            )
         out.route = decision["kind"]
         return out

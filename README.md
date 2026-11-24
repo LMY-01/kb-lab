@@ -119,8 +119,14 @@ uv pip install -e .
 # 建索引（把你的资料放进 data/docs/，支持 pdf/docx/md/txt，可递归）
 kb build data/docs
 
-# 命令行提问
+# 命令行提问（默认按题型智能路由：单跳一次检索，多跳自动拆查询并迭代）
 kb ask "混合检索为什么比单一检索稳？" --mode hybrid -k 5
+kb ask "LoRA 和 Adapter-tuning 有什么差异？" --strategy routed
+kb ask "PagedAttention 原理" --retrieval-only --json
+
+# 文档管理（查看已索引文档 / 按 doc_id 或文件名删除）
+kb docs
+kb delete 4.lora.md
 
 # 评测：跑同一批题，比三种检索
 kb eval --mode vector -k 5
@@ -132,7 +138,10 @@ kb eval-compare --out results.md
 kb agentic --qa data/qa_mixed.json --configs once,routed --repeat 3 \
   --out runs/agentic --report-out runs/agentic/report.html
 
-# Web 界面
+# 将任意已保存的 agentic JSON 报告离线渲染成 HTML
+kb report runs/agentic/report.json --out runs/agentic/report.html
+
+# Web 界面（Linux/macOS 用 ./run.sh，Windows PowerShell 用 .\run.ps1）
 kb serve --port 5000
 ```
 
@@ -170,11 +179,12 @@ src/kb_lab/
 ├── agentic.py   迭代检索：自检覆盖度 → 补检 → 合并去重 → 三条停条件
 ├── route.py     题型分流：单跳一次检索，多跳才迭代
 ├── eval_agentic.py  八环阶段判定 + 质量/延迟/成本 + 多轮区间
-├── report_kb.py HTML 报告（配色与阶段漏斗沿用 P1，表头按检索层重写）
-├── web.py       Flask 单页界面，出处可展开
-└── cli.py       build / ask / eval / eval-compare / agentic / serve
-tests/test_offline.py   离线用例：切片、BM25、JSON 解析、假引用捕获、判分
-tests/test_agentic.py   离线用例：拆查询边界、路由、合并预算、阶段判定、区间
+├── report_kb.py HTML 报告（自包含样式 + 阶段漏斗 + 逐题三栏对照）
+├── web.py       Flask 单页界面（策略切换、检索轨迹、引用高亮、文档抽屉、仅检索模式）
+└── cli.py       build / ask / docs / delete / eval / eval-compare / agentic / report / serve
+tests/test_offline.py   离线用例：切片、BM25、重试、JSON 解析、假引用捕获、判分
+tests/test_agentic.py   离线用例：拆查询边界、路由、自检/停条件、合并预算、阶段判定、区间、HTML报告
+tests/test_web.py       离线用例：Web API（query/search/docs/stats）、参数校验、CLI 新命令
 ```
 
 ## 已知限制
