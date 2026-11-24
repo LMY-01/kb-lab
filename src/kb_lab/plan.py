@@ -132,9 +132,8 @@ def _topic(tokens: list[tuple[str, str, int, int]], drop: list[str]) -> str:
     for word, flag in pseg.cut(text):
         if word in _STOP_WORDS or flag in _STOP_FLAGS:
             continue
-        if flag.startswith("n") or flag.startswith("v") or flag == "eng":
-            if len(word) >= 2 or flag == "eng":
-                terms.append(word)
+        if (flag.startswith(("n", "v")) or flag == "eng") and (len(word) >= 2 or flag == "eng"):
+            terms.append(word)
     # 去重保序，最多留三个，太长的查询会把 BM25 的 IDF 稀释掉
     out: list[str] = []
     for t in terms:

@@ -13,7 +13,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from kb_lab import agentic, eval_agentic, plan as planning, report_kb, route as routing
+from kb_lab import agentic, eval_agentic, report_kb
+from kb_lab import plan as planning
+from kb_lab import route as routing
 from kb_lab.agentic import AgenticSearch
 from kb_lab.ingest import Chunk
 
@@ -189,11 +191,13 @@ class TestCoverageMetric(unittest.TestCase):
 
 class TestStageVerdicts(unittest.TestCase):
     def _row(self, **kw):
-        base = dict(qid="q", question="q", rounds=1, stop_reason="enough",
-                    new_chunks=3, context_chunks=5, context_docs=2, tokens=100,
-                    latency_ms=1000, recall_cover=0.8, first_cover=0.8, hit=True,
-                    verdict="correct", cite_total=2, cite_hit=2, route="single",
-                    subqueries=["q"])
+        base = {
+            "qid": "q", "question": "q", "rounds": 1, "stop_reason": "enough",
+            "new_chunks": 3, "context_chunks": 5, "context_docs": 2, "tokens": 100,
+            "latency_ms": 1000, "recall_cover": 0.8, "first_cover": 0.8, "hit": True,
+            "verdict": "correct", "cite_total": 2, "cite_hit": 2, "route": "single",
+            "subqueries": ["q"],
+        }
         base.update(kw)
         return eval_agentic.Row(**base)
 

@@ -10,9 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass, asdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Iterable
 
 SUPPORTED = {".pdf", ".docx", ".md", ".markdown", ".txt"}
 
@@ -86,12 +86,12 @@ def _strip_code_fence(match: re.Match[str]) -> str:
 
 def strip_markdown(text: str) -> str:
     """去掉 markdown 语法噪声，只留可读正文（代码块保留内容）。"""
-    text = re.sub(r"```(.*?)```", _strip_code_fence, text, flags=re.S)
+    text = re.sub(r"```(.*?)```", _strip_code_fence, text, flags=re.DOTALL)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)          # 图片
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)      # 链接留文字
-    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.M)  # 标题井号
-    text = re.sub(r"^\s{0,3}[>\-\*\+]\s+", "", text, flags=re.M)  # 引用/列表
-    text = re.sub(r"^\s*\|?[\s:\-|]{4,}\|?\s*$", "", text, flags=re.M)  # 表格分隔线
+    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)  # 标题井号
+    text = re.sub(r"^\s{0,3}[>\-\*\+]\s+", "", text, flags=re.MULTILINE)  # 引用/列表
+    text = re.sub(r"^\s*\|?[\s:\-|]{4,}\|?\s*$", "", text, flags=re.MULTILINE)  # 表格分隔线
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text
 

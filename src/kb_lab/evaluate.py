@@ -12,19 +12,20 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass, field, asdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 from . import generate
 from .ingest import Chunk
 from .store import KBStore, tokenize
 
 # 参考答案里这些词不算要点（问句骨架、虚词）
-_STOP = set(
-    "的 了 是 在 和 与 有 为 对 上 中 下 个 我 你 他 这 那 什么 哪些 如何 怎么 为什么 "
-    "多少 是否 可以 请 说明 简述 列举 以及 或 及 等 之 其 该".split()
-)
+_STOP = {
+    "的", "了", "是", "在", "和", "与", "有", "为", "对", "上", "中", "下",
+    "个", "我", "你", "他", "这", "那", "什么", "哪些", "如何", "怎么", "为什么",
+    "多少", "是否", "可以", "请", "说明", "简述", "列举", "以及", "或", "及", "等", "之", "其", "该",
+}
 
 
 def key_terms(text: str) -> set[str]:
@@ -103,7 +104,7 @@ def judge(result: generate.GenerationResult, reference: str | None, negative: bo
     return "wrong"
 
 
-def attribute(row: "ItemResult", res: generate.GenerationResult) -> str:
+def attribute(row: ItemResult, res: generate.GenerationResult) -> str:
     """错在哪：检索没召回 vs 召回了但答错。这两个的修法完全不同。"""
     if row.verdict == "error":
         return "error"

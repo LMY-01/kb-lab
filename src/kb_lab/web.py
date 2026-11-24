@@ -11,7 +11,8 @@ import time
 
 from flask import Flask, jsonify, render_template_string, request
 
-from . import agentic, route as routing
+from . import agentic
+from . import route as routing
 from .store import KBStore
 
 DB_PATH = os.environ.get("KB_DB", "data/chroma")

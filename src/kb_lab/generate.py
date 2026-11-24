@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import time
@@ -37,7 +38,7 @@ USER_TEMPLATE = """【资料】
 
 
 class GenerationResult:
-    __slots__ = ("answer", "evidence", "reason", "raw", "latency_ms", "ok", "error", "tokens")
+    __slots__ = ("answer", "error", "evidence", "latency_ms", "ok", "raw", "reason", "tokens")
 
     def __init__(self, answer=None, evidence=None, reason="", raw="", latency_ms=0, ok=True, error="", tokens=0):
         self.answer = answer
@@ -137,10 +138,8 @@ def chat_meta(messages: list[dict], base_url: str | None = None, model: str | No
             }
         except urllib.error.HTTPError as exc:
             detail = ""
-            try:
+            with contextlib.suppress(OSError, ValueError):
                 detail = exc.read().decode("utf-8", errors="ignore")[:240].strip()
-            except Exception:
-                pass
             if exc.code not in _RETRYABLE_STATUS:
                 raise RuntimeError(f"HTTP {exc.code} {exc.reason}" + (f": {detail}" if detail else "")) from exc
             last_error = RuntimeError(f"HTTP {exc.code} {exc.reason}" + (f": {detail}" if detail else ""))

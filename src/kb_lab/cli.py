@@ -18,7 +18,8 @@ import os
 import sys
 from pathlib import Path
 
-from . import agentic, evaluate, ingest, route as routing
+from . import agentic, evaluate, ingest
+from . import route as routing
 from .store import KBStore
 
 DEFAULT_DB = os.environ.get("KB_DB", "data/chroma")
@@ -375,8 +376,8 @@ def build_parser() -> argparse.ArgumentParser:
     g = sub.add_parser("agentic", help="检索策略对比：一次检索 / 迭代检索 / 路由")
     g.add_argument("--qa", default="data/qa.json")
     g.add_argument("--configs", default="once,routed",
-                   help="逗号分隔，可选 " + ", ".join(["once", "agentic-lenient", "agentic-strict",
-                                                        "agentic-llmplan", "routed", "routed-llmplan"]))
+                   help="逗号分隔，可选 once, agentic-lenient, agentic-strict, "
+                        "agentic-llmplan, routed, routed-llmplan")
     g.add_argument("--mode", default="hybrid", choices=["hybrid", "vector", "bm25"])
     g.add_argument("-k", type=int, default=5)
     g.add_argument("--limit", type=int, default=0)

@@ -166,11 +166,13 @@ class TestGeneration(unittest.TestCase):
             seen_urls.append((req.full_url, json.loads(req.data.decode())["model"]))
             raise err400
 
-        with mock.patch.dict(os.environ, {"KB_BASE_URL": "http://env.test/v1", "KB_MODEL": "env-model", "KB_RETRIES": "2"}):
-            with mock.patch("urllib.request.urlopen", side_effect=fake_open):
-                with mock.patch("time.sleep") as sleep_mock:
-                    with self.assertRaises(RuntimeError) as ctx:
-                        generate.chat_meta([{"role": "user", "content": "hi"}])
+        with (
+            mock.patch.dict(os.environ, {"KB_BASE_URL": "http://env.test/v1", "KB_MODEL": "env-model", "KB_RETRIES": "2"}),
+            mock.patch("urllib.request.urlopen", side_effect=fake_open),
+            mock.patch("time.sleep") as sleep_mock,
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            generate.chat_meta([{"role": "user", "content": "hi"}])
         self.assertEqual(len(seen_urls), 1)  # 400 不应重试
         self.assertEqual(seen_urls[0], ("http://env.test/v1/chat/completions", "env-model"))
         self.assertIn("400", str(ctx.exception))
@@ -187,10 +189,12 @@ class TestGeneration(unittest.TestCase):
             "usage": {"total_tokens": 12},
         }).encode()
 
-        with mock.patch.dict(os.environ, {"KB_RETRIES": "2"}):
-            with mock.patch("urllib.request.urlopen", side_effect=[err503, ok_resp]):
-                with mock.patch("time.sleep") as sleep_mock:
-                    content, usage = generate.chat_meta([{"role": "user", "content": "hi"}])
+        with (
+            mock.patch.dict(os.environ, {"KB_RETRIES": "2"}),
+            mock.patch("urllib.request.urlopen", side_effect=[err503, ok_resp]),
+            mock.patch("time.sleep") as sleep_mock,
+        ):
+            content, usage = generate.chat_meta([{"role": "user", "content": "hi"}])
         self.assertEqual(content, "ok")
         self.assertEqual(usage["retried"], 1)
         sleep_mock.assert_called_once()

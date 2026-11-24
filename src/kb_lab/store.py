@@ -10,8 +10,8 @@ import math
 import os
 import re
 from collections import Counter, defaultdict
+from collections.abc import Sequence
 from functools import lru_cache
-from typing import Sequence
 
 import jieba
 

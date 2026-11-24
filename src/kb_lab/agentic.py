@@ -23,7 +23,8 @@ import json
 import time
 from dataclasses import dataclass, field
 
-from . import generate, plan as planning
+from . import generate
+from . import plan as planning
 from .ingest import Chunk
 from .store import KBStore
 

@@ -28,12 +28,12 @@ from .store import KBStore
 
 # 预留配置：每个都能直接跑，方便做消融对比
 CONFIGS = {
-    "once": dict(runner="once", planner="none", stance="lenient"),
-    "agentic-lenient": dict(runner="agentic", planner="rule", stance="lenient"),
-    "agentic-strict": dict(runner="agentic", planner="rule", stance="strict"),
-    "agentic-llmplan": dict(runner="agentic", planner="llm", stance="lenient"),
-    "routed": dict(runner="routed", planner="rule", stance="lenient"),
-    "routed-llmplan": dict(runner="routed", planner="llm", stance="lenient"),
+    "once": {"runner": "once", "planner": "none", "stance": "lenient"},
+    "agentic-lenient": {"runner": "agentic", "planner": "rule", "stance": "lenient"},
+    "agentic-strict": {"runner": "agentic", "planner": "rule", "stance": "strict"},
+    "agentic-llmplan": {"runner": "agentic", "planner": "llm", "stance": "lenient"},
+    "routed": {"runner": "routed", "planner": "rule", "stance": "lenient"},
+    "routed-llmplan": {"runner": "routed", "planner": "llm", "stance": "lenient"},
 }
 
 # 阶段顺序就是执行顺序，报告里的漏斗按这个排
@@ -250,7 +250,7 @@ def summarize(rows: list[Row], cfg_name: str, repeat: int = 1) -> dict:
     def pct(values: list, q: float) -> float:
         if not values:
             return 0.0
-        idx = min(len(values) - 1, max(0, int(round(q * (len(values) - 1)))))
+        idx = min(len(values) - 1, max(0, round(q * (len(values) - 1))))
         return round(values[idx], 1)
 
     stages: dict[str, dict] = {}
