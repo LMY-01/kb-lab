@@ -9,15 +9,9 @@ from __future__ import annotations
 import math
 import os
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from functools import lru_cache
 from typing import Sequence
-
-# 必须在 sentence_transformers 首次 import 之前设好：它在加载权重前会向 HF Hub
-# 查 revision，离线/不通网时会阻塞到超时（实测一次卡 5 分钟以上）。
-# 权重本地有缓存，离线完全够用。
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
 
 import jieba
 
@@ -37,7 +31,13 @@ _TOKEN_NOISE = re.compile(r"^[\s\W_]+$", re.UNICODE)
 def load_model(model_name: str = DEFAULT_MODEL):
     from sentence_transformers import SentenceTransformer
 
-    return SentenceTransformer(model_name, device="cpu")
+    # 先尝试纯本地缓存，避免 HF Hub 查 revision 阻塞；若本地尚未下载且未强制离线，再联网拉取
+    try:
+        return SentenceTransformer(model_name, device="cpu", local_files_only=True)
+    except Exception:
+        if os.environ.get("HF_HUB_OFFLINE") == "1" or os.environ.get("TRANSFORMERS_OFFLINE") == "1":
+            raise
+        return SentenceTransformer(model_name, device="cpu")
 
 
 def embed_texts(texts: Sequence[str], model_name: str = DEFAULT_MODEL, batch_size: int = 32) -> list[list[float]]:
@@ -69,7 +69,7 @@ def tokenize(text: str) -> list[str]:
 
 
 class BM25:
-    """标准 Okapi BM25，语料小（几千块）时纯 Python 足够快。"""
+    """标准 Okapi BM25（带倒排表），语料小到中等（数万块）时纯 Python 很快。"""
 
     def __init__(self, docs_tokens: list[list[str]], k1: float = 1.5, b: float = 0.75):
         self.k1, self.b = k1, b
@@ -77,26 +77,30 @@ class BM25:
         self.tfs = [Counter(d) for d in docs_tokens]
         self.lens = [len(d) for d in docs_tokens]
         self.avgdl = (sum(self.lens) / self.N) if self.N else 0.0
+        self.postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
         df: Counter = Counter()
-        for d in docs_tokens:
-            df.update(set(d))
+        for doc_idx, tf in enumerate(self.tfs):
+            for term, count in tf.items():
+                df[term] += 1
+                self.postings[term].append((doc_idx, count))
         self.idf = {
             t: math.log(1 + (self.N - n + 0.5) / (n + 0.5)) for t, n in df.items()
         }
 
     def scores(self, query_tokens: list[str]) -> list[float]:
         out = [0.0] * self.N
+        if not self.N or not query_tokens:
+            return out
+        avgdl = self.avgdl or 1.0
+        k1, b = self.k1, self.b
         for t in query_tokens:
             idf = self.idf.get(t)
             if idf is None:
                 continue
-            for i, tf in enumerate(self.tfs):
-                f = tf.get(t)
-                if not f:
-                    continue
-                dl = self.lens[i] or 1
-                denom = f + self.k1 * (1 - self.b + self.b * dl / (self.avgdl or 1))
-                out[i] += idf * f * (self.k1 + 1) / denom
+            for doc_idx, f in self.postings.get(t, ()):
+                dl = self.lens[doc_idx] or 1
+                denom = f + k1 * (1 - b + b * dl / avgdl)
+                out[doc_idx] += idf * f * (k1 + 1) / denom
         return out
 
 
@@ -150,8 +154,15 @@ class KBStore:
     def add_chunks(self, chunks: list[Chunk], batch: int = 64) -> int:
         if not chunks:
             return 0
-        existing = set(self.collection.get(ids=[c.id for c in chunks])["ids"])
-        todo = [c for c in chunks if c.id not in existing]
+        deduped: dict[str, Chunk] = {}
+        for c in chunks:
+            deduped.setdefault(c.id, c)
+        unique_chunks = list(deduped.values())
+        existing: set[str] = set()
+        all_ids = [c.id for c in unique_chunks]
+        for i in range(0, len(all_ids), 500):
+            existing.update(self.collection.get(ids=all_ids[i : i + 500])["ids"])
+        todo = [c for c in unique_chunks if c.id not in existing]
         for i in range(0, len(todo), batch):
             part = todo[i : i + batch]
             vecs = embed_texts([c.text for c in part], self.model_name)
@@ -189,17 +200,52 @@ class KBStore:
     def chunk(self, cid: str) -> Chunk:
         return self._chunks[cid]
 
+    def list_documents(self) -> list[dict]:
+        """汇总库内已索引的文档列表（按 source 排序）。"""
+        grouped: dict[str, dict] = {}
+        for c in self._chunks.values():
+            entry = grouped.setdefault(
+                c.doc_id,
+                {"doc_id": c.doc_id, "source": c.source, "chunks": 0, "_pages": set()},
+            )
+            entry["chunks"] += 1
+            if c.page is not None:
+                entry["_pages"].add(c.page)
+        docs = []
+        for entry in grouped.values():
+            pages = len(entry.pop("_pages"))
+            entry["pages"] = pages or None
+            docs.append(entry)
+        docs.sort(key=lambda d: (d["source"], d["doc_id"]))
+        return docs
+
+    def delete_document(self, target: str) -> int:
+        """按 doc_id 或 source 文件名删除对应全部切片，返回删除块数。"""
+        ids = [
+            cid for cid, c in self._chunks.items()
+            if c.doc_id == target or c.source == target
+        ]
+        if not ids:
+            return 0
+        for i in range(0, len(ids), 500):
+            self.collection.delete(ids=ids[i : i + 500])
+        self._load_bm25()
+        return len(ids)
+
     # -- 检索 --
 
     def search_vector(self, query: str, k: int = 5) -> list[tuple[str, float]]:
+        total = self.count()
+        if k <= 0 or total == 0:
+            return []
         qv = embed_texts([QUERY_INSTRUCTION + query], self.model_name)[0]
-        res = self.collection.query(query_embeddings=[qv], n_results=min(k, max(1, self.count())))
+        res = self.collection.query(query_embeddings=[qv], n_results=min(k, total))
         ids = res["ids"][0]
         dists = res["distances"][0]
         return [(cid, 1.0 - d) for cid, d in zip(ids, dists)]
 
     def search_bm25(self, query: str, k: int = 5) -> list[tuple[str, float]]:
-        if not self._bm25 or not self._bm25_ids:
+        if k <= 0 or not self._bm25 or not self._bm25_ids:
             return []
         scores = self._bm25.scores(tokenize(query))
         ranked = sorted(zip(self._bm25_ids, scores), key=lambda x: x[1], reverse=True)
@@ -212,10 +258,12 @@ class KBStore:
         pool: int = 20,
         weights: tuple[float, float] | None = None,
     ) -> list[tuple[str, float]]:
+        if k <= 0:
+            return []
         pool = max(pool, k)
         vec = self.search_vector(query, pool)
         lex = self.search_bm25(query, pool)
-        w = list(weights or self.hybrid_weights)
+        w = list(weights if weights is not None else self.hybrid_weights)
         fused = rrf([[c for c, _ in vec], [c for c, _ in lex]], weights=w)
         ranked = sorted(fused.items(), key=lambda x: x[1], reverse=True)
         return ranked[:k]

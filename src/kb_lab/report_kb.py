@@ -4,30 +4,74 @@
 搬到检索层就是错的数字——非流式的本地检索没有 TTFT，硬塞一个 0.0s 只会让人误读。
 宁可重写一百行，也不摆一个「看着熟悉、其实不对」的指标。
 
-版式和配色直接复用 `arlab.report.CSS`，两个项目的报告放一起是同一套视觉，
-阶段漏斗的结构也照搬——这部分是对的，就不该重写。
+样式内嵌自包含，不依赖外部路径，离线打开即用。
 """
 from __future__ import annotations
 
 import html
 import os
-import sys
 
-# P1 的包是零第三方依赖的纯标准库实现，加条路径就能 import，不需要 pip install
-_ARLAB_SRC = os.environ.get("ARLAB_SRC", "/mnt/d/agent-runtime-lab/src")
-if _ARLAB_SRC not in sys.path:
-    sys.path.insert(0, _ARLAB_SRC)
-
-try:  # 拿不到就用本地兜底样式，报告不能因为缺 CSS 就整个挂掉
-    from arlab.report import CSS  # type: ignore
-except Exception:  # noqa: BLE001
-    CSS = ":root{--bg:#0f1115;--panel:#161a22;--fg:#e6e8ee;--muted:#8b93a7;--border:#252b36;--ok:#3fb950;--warn:#d29922;--fail:#f85149;--accent:#58a6ff}body{background:var(--bg);color:var(--fg);font-family:system-ui,sans-serif;padding:28px}"
+CSS = """
+:root{
+  --bg:#0f1115; --panel:#161a22; --fg:#e6e8ee; --muted:#8b93a7;
+  --border:#252b36; --ok:#3fb950; --warn:#d29922; --fail:#f85149; --accent:#58a6ff;
+}
+*{box-sizing:border-box}
+body{margin:0;padding:28px;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI",system-ui,sans-serif;
+  font-size:14px;line-height:1.6}
+h1{font-size:20px;margin:0 0 4px}
+h2{font-size:15px;margin:28px 0 10px;color:var(--muted);font-weight:600;
+  text-transform:uppercase;letter-spacing:.06em}
+.muted{color:var(--muted)}
+.mono{font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:12.5px}
+.board{display:flex;flex-wrap:wrap;gap:14px;margin:18px 0 8px}
+.kpi{background:var(--panel);border:1px solid var(--border);border-radius:10px;
+  padding:14px 18px;min-width:132px}
+.kpi .k{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.kpi .v{font-size:24px;font-weight:650;margin-top:4px}
+.kpi .v.ok{color:var(--ok)} .kpi .v.warn{color:var(--warn)} .kpi .v.fail{color:var(--fail)}
+.gate{display:inline-block;padding:2px 10px;border-radius:999px;font-size:12px;font-weight:600}
+.gate.pass{background:rgba(63,185,80,.15);color:var(--ok);border:1px solid rgba(63,185,80,.4)}
+.gate.fail{background:rgba(248,81,73,.15);color:var(--fail);border:1px solid rgba(248,81,73,.4)}
+table{border-collapse:collapse;width:100%;margin-top:6px}
+th,td{text-align:left;padding:7px 10px;border-bottom:1px solid var(--border);font-size:13px}
+th{color:var(--muted);font-weight:500;font-size:12px;text-transform:uppercase}
+td.num{text-align:right;font-variant-numeric:tabular-nums}
+.bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;min-width:90px}
+.bar>i{display:block;height:100%;background:var(--ok)}
+.card{background:var(--panel);border:1px solid var(--border);border-left:3px solid var(--border);
+  border-radius:10px;padding:16px 18px;margin-bottom:16px}
+.card.ok{border-left-color:var(--ok)} .card.bad{border-left-color:var(--fail)}
+.card h3{margin:0 0 2px;font-size:15px}
+.tag{font-size:11px;padding:1px 7px;border-radius:4px;margin-left:8px;vertical-align:2px}
+.tag.ok{background:rgba(63,185,80,.15);color:var(--ok)}
+.tag.bad{background:rgba(248,81,73,.15);color:var(--fail)}
+.compare{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:12px}
+@media(max-width:960px){.compare{grid-template-columns:1fr}}
+.col{background:#11151c;border:1px solid var(--border);border-radius:8px;overflow:hidden}
+.col>h4{margin:0;padding:7px 11px;font-size:11.5px;color:var(--muted);
+  background:#141922;border-bottom:1px solid var(--border);text-transform:uppercase;letter-spacing:.06em}
+.card.bad .col.model{border-color:rgba(248,81,73,.35)}
+.col pre{margin:0;padding:11px;white-space:pre-wrap;word-break:break-word;
+  font-family:"JetBrains Mono","Cascadia Code",Consolas,monospace;font-size:12px;
+  max-height:280px;overflow:auto}
+.diag{margin-top:10px;padding:8px 12px;border:1px solid rgba(210,153,34,.35);
+  background:rgba(210,153,34,.07);border-radius:8px;font-size:12.5px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{font-size:11.5px;padding:2px 9px;border-radius:999px;border:1px solid var(--border);color:var(--muted)}
+.chip.pass{color:var(--ok);border-color:rgba(63,185,80,.4);background:rgba(63,185,80,.08)}
+.chip.warn{color:var(--warn);border-color:rgba(210,153,34,.4);background:rgba(210,153,34,.08)}
+.chip.fail{color:var(--fail);border-color:rgba(248,81,73,.4);background:rgba(248,81,73,.08)}
+.chip.na{opacity:.45}
+footer{margin-top:32px;color:var(--muted);font-size:12px;border-top:1px solid var(--border);padding-top:14px}
+"""
 
 TIER_NAME = {"gold": "黄金集", "silver": "白银集", "multihop": "跨文档多跳"}
 
 
 def _esc(text) -> str:
-    return html.escape(str(text if text is not None else ""), quote=False)
+    return html.escape(str(text if text is not None else ""), quote=True)
 
 
 def _kpi(label: str, value: str, note: str = "", cls: str = "") -> str:
@@ -108,6 +152,12 @@ def _card(row: dict) -> str:
     subs = row.get("subqueries") or []
     sub_line = ("<div class='muted mono' style='margin-top:6px'>拆出查询："
                 + " ｜ ".join(_esc(s) for s in subs) + "</div>") if len(subs) > 1 else ""
+    note_parts = []
+    if row.get("error"):
+        note_parts.append(f"错误：{_esc(row['error'])}")
+    if row.get("judge_note"):
+        note_parts.append(f"判分说明：{_esc(row['judge_note'])}")
+    diag = f"<div class='diag'>{' · '.join(note_parts)}</div>" if note_parts else ""
     return f"""
 <article class="card {cls}">
   <h3>{_esc(row.get('qid'))}{tag}</h3>
@@ -118,6 +168,7 @@ def _card(row: dict) -> str:
     <div class="col ref"><h4>参考答案</h4><pre>{_esc(row.get('reference') or '(拒答题，无参考答案)')}</pre></div>
   </div>
   {sub_line}
+  {diag}
   <div class="chips">{chips}</div>
 </article>"""
 
@@ -136,14 +187,14 @@ def render(report: dict, model: str = "", title: str = "检索评测报告") -> 
               if interval else f"通过 {passed}/{total} · 单轮")
 
     stops = o.get("stop_breakdown") or {}
-    early = stops.get("enough", 0) + stops.get("no_new_chunks", 0) + stops.get("single_pass", 0)
     stop_note = " ｜ ".join(f"{k}×{v}" for k, v in stops.items()) or "—"
+    recall_val = s.get("recall@k") if s.get("recall@k") is not None else s.get("recall")
 
     board = "".join([
         _kpi("质量分", f"{quality:.3f}" if quality is not None else "—", i_note, q_cls),
         _kpi("答对率", f"{s['correct']:.3f}" if s.get("correct") is not None else "—",
              f"部分对 {s['partial']:.3f} · 错 {s['wrong']:.3f}" if s.get("partial") is not None else ""),
-        _kpi("检索召回", f"{s.get('recall'):.3f}" if s.get("recall") is not None else "—",
+        _kpi("检索召回", f"{recall_val:.3f}" if recall_val is not None else "—",
              "金标要点是否进了上下文"),
         _kpi("端到端延迟", f"{o['latency_p50_s']}s", f"P95 {o['latency_p95_s']}s"),
         _kpi("每问 token", f"{o['tokens_p50']:,.0f}", f"平均 {o['tokens_mean']:,.0f}"),

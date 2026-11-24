@@ -1,9 +1,13 @@
 """命令行入口：
 
     kb build data/docs              # 摄入并建索引
-    kb ask "混合检索怎么用" --mode hybrid -k 5
+    kb ask "混合检索怎么用"          # 智能路由问答（单跳一次/多跳迭代）
+    kb docs                         # 查看已索引文档
+    kb delete <doc_id_or_source>    # 删除指定文档切片
     kb eval --mode hybrid -k 5      # 跑一遍评测，落 runs/
     kb eval-compare                 # 对比 runs/ 下所有配置
+    kb agentic --qa data/qa_mixed.json --configs once,routed --repeat 3
+    kb report runs/...json --out report.html
     kb serve --port 5000            # 起 Web 界面
 """
 from __future__ import annotations
@@ -14,20 +18,33 @@ import os
 import sys
 from pathlib import Path
 
-from . import evaluate, generate, ingest
+from . import agentic, evaluate, ingest, route as routing
 from .store import KBStore
 
 DEFAULT_DB = os.environ.get("KB_DB", "data/chroma")
 DEFAULT_DOCS = "data/docs"
 
 
-def _store(db: str) -> KBStore:
-    return KBStore(db)
+def _store(db: str, hybrid_weights: tuple[float, float] = (1.0, 1.5)) -> KBStore:
+    return KBStore(db, hybrid_weights=hybrid_weights)
+
+
+def _parse_weights(raw: str | None) -> tuple[float, float]:
+    if not raw:
+        return (1.0, 1.5)
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"hybrid-weights 必须是两位数，例如 1.0,1.5（收到: {raw!r}）")
+    return (float(parts[0]), float(parts[1]))
 
 
 def cmd_build(args) -> int:
     paths = args.paths or [DEFAULT_DOCS]
-    chunks = ingest.ingest_paths(paths, size=args.size, overlap=args.overlap)
+    try:
+        chunks = ingest.ingest_paths(paths, size=args.size, overlap=args.overlap)
+    except FileNotFoundError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     if not chunks:
         print(f"没有找到可摄入的文件（支持 .pdf/.docx/.md/.txt）：{paths}", file=sys.stderr)
         return 1
@@ -47,29 +64,134 @@ def cmd_ask(args) -> int:
     if store.count() == 0:
         print("知识库是空的，先跑 `kb build`", file=sys.stderr)
         return 1
-    hits = store.search(args.question, k=args.k, mode=args.mode)
-    print(f"\n检索模式 {args.mode} · k={args.k} · 命中 {len(hits)} 块\n" + "-" * 60)
-    for rank, (c, score) in enumerate(hits, 1):
+
+    retrieval_only = args.retrieval_only
+    planner = "rule" if retrieval_only and args.planner == "llm" else args.planner
+    searcher = agentic.AgenticSearch(
+        store,
+        k=args.k,
+        mode=args.mode,
+        planner=planner,
+        max_rounds=args.max_rounds,
+        check=not retrieval_only,
+        model=args.model,
+    )
+    if args.strategy == "once":
+        out = searcher.search_once(args.question, generate_answer=not retrieval_only)
+        out.route = "single"
+    elif args.strategy == "routed":
+        out = routing.RoutedSearch(searcher, planner=planner).run(
+            args.question, generate_answer=not retrieval_only
+        )
+    else:
+        out = searcher.run(args.question, generate_answer=not retrieval_only)
+        out.route = "multi" if out.plan.is_multi else "single"
+
+    if args.json:
+        payload = {
+            "question": out.question,
+            "strategy": args.strategy,
+            "mode": args.mode,
+            "k": args.k,
+            "route": out.route,
+            "subqueries": out.plan.subqueries,
+            "rounds": [
+                {
+                    "index": r.index,
+                    "query": r.query,
+                    "hits": r.hits,
+                    "new_chunks": r.new_chunks,
+                    "check": r.check,
+                    "missing": r.missing,
+                    "latency_ms": r.latency_ms,
+                }
+                for r in out.rounds
+            ],
+            "stop_reason": out.stop_reason,
+            "tokens": out.total_tokens,
+            "latency_ms": out.latency_ms,
+            "answer": out.result.answer if out.result else None,
+            "reason": (out.result.error or out.result.reason) if out.result else "",
+            "ok": True if out.result is None else out.result.ok,
+            "chunks": [
+                {
+                    "id": c.id,
+                    "source": c.source,
+                    "page": c.page,
+                    "idx": c.idx,
+                    "score": round(out.scores.get(c.id, 0.0), 4),
+                    "text": c.text,
+                }
+                for c in out.chunks
+            ],
+            "citations": out.citations,
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0 if payload["ok"] else 1
+
+    print(
+        f"\n策略 {args.strategy}（路由 {out.route}） · 模式 {args.mode} · k={args.k} · "
+        f"{out.search_calls} 轮 · 上下文 {len(out.chunks)} 块 · 停止 {out.stop_reason}\n"
+        + "-" * 60
+    )
+    if len(out.plan.subqueries) > 1:
+        print("拆出查询：" + " ｜ ".join(out.plan.subqueries))
+    for rank, c in enumerate(out.chunks, 1):
+        score = out.scores.get(c.id, 0.0)
         print(f"[{rank}] {score:.4f}  {c.source}{f' p.{c.page}' if c.page else ''}  #{c.idx}")
         print("    " + c.text[:120].replace("\n", " ") + "...")
-    res = generate.answer(args.question, [c for c, _ in hits])
+
+    if retrieval_only:
+        print(f"耗时 {out.latency_ms}ms")
+        return 0
+
+    res = out.result
     print("-" * 60)
-    if not res.ok:
-        print(f"生成失败：{res.error}", file=sys.stderr)
+    if res is None or not res.ok:
+        print(f"生成失败：{res.error if res else '无生成结果'}", file=sys.stderr)
         return 1
     print(f"答案：{res.answer or '（资料中没有答案）'}")
     if res.reason:
         print(f"说明：{res.reason}")
-    checks = generate.check_citations(res, [c for c, _ in hits])
-    for ck in checks:
+    for ck in out.citations:
         mark = "✓" if ck["quote_hit"] else "✗"
         print(f"  {mark} {ck['chunk_id']}: {ck['quote'][:70]}")
-    print(f"耗时 {res.latency_ms}ms")
+    print(f"耗时 {out.latency_ms}ms · {out.total_tokens} tokens")
+    return 0
+
+
+def cmd_docs(args) -> int:
+    store = _store(args.db)
+    docs = store.list_documents()
+    if not docs:
+        print("知识库是空的")
+        return 0
+    print(f"共 {len(docs)} 篇文档，{store.count()} 个知识块：\n")
+    print(f"{'DOC_ID':<32} {'SOURCE':<36} {'CHUNKS':>6} {'PAGES':>5}")
+    print("-" * 83)
+    for d in docs:
+        pages = str(d["pages"]) if d["pages"] else "—"
+        print(f"{d['doc_id']:<32} {d['source']:<36} {d['chunks']:>6} {pages:>5}")
+    return 0
+
+
+def cmd_delete(args) -> int:
+    store = _store(args.db)
+    removed = store.delete_document(args.target)
+    if removed == 0:
+        print(f"未找到匹配的文档（doc_id 或文件名）：{args.target}", file=sys.stderr)
+        return 1
+    print(f"已删除 {removed} 块（目标：{args.target}），库内剩余 {store.count()} 块")
     return 0
 
 
 def cmd_eval(args) -> int:
-    store = _store(args.db)
+    try:
+        weights = _parse_weights(args.hybrid_weights)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    store = _store(args.db, hybrid_weights=weights)
     if store.count() == 0:
         print("知识库是空的，先跑 `kb build`", file=sys.stderr)
         return 1
@@ -82,6 +204,7 @@ def cmd_eval(args) -> int:
         items,
         k=args.k,
         mode=args.mode,
+        model=args.model,
         use_llm=not args.retrieval_only,
         use_llm_judge=args.llm_judge,
     )
@@ -169,11 +292,27 @@ def cmd_agentic(args) -> int:
     return 0
 
 
+def cmd_report(args) -> int:
+    from . import report_kb
+
+    src = Path(args.json_path)
+    if not src.exists():
+        print(f"找不到评测 JSON：{src}", file=sys.stderr)
+        return 1
+    rep = json.loads(src.read_text(encoding="utf-8"))
+    out = args.out or str(src.with_suffix(".html"))
+    title = args.title or f"检索评测 · {rep.get('config', src.stem)}"
+    written = report_kb.write(rep, out, model=args.model or "", title=title)
+    print(f"已生成报告：{written}")
+    return 0
+
+
 def cmd_serve(args) -> int:
     from .web import create_app
 
-    app = create_app(args.db)
-    print(f"知识库 {args.db}：{KBStore(args.db).count()} 块 → http://{args.host}:{args.port}")
+    app = create_app(args.db, warmup=not args.no_warmup)
+    store = app.extensions["kb_store"]
+    print(f"知识库 {args.db}：{store.count()} 块 → http://{args.host}:{args.port}")
     app.run(host=args.host, port=args.port, debug=False)
     return 0
 
@@ -194,7 +333,21 @@ def build_parser() -> argparse.ArgumentParser:
     a.add_argument("question")
     a.add_argument("--mode", default="hybrid", choices=["hybrid", "vector", "bm25"])
     a.add_argument("-k", type=int, default=5)
+    a.add_argument("--strategy", default="routed", choices=["routed", "once", "agentic"],
+                   help="检索策略：routed（按题型分流）/ once（一次检索）/ agentic（全量迭代）")
+    a.add_argument("--planner", default="rule", choices=["rule", "llm"], help="多跳拆查询方式")
+    a.add_argument("--max-rounds", type=int, default=3)
+    a.add_argument("--model", default=None, help="覆盖默认模型")
+    a.add_argument("--retrieval-only", action="store_true", help="只做检索，不调大模型")
+    a.add_argument("--json", action="store_true", help="输出结构化 JSON")
     a.set_defaults(func=cmd_ask)
+
+    d = sub.add_parser("docs", help="列出已索引文档")
+    d.set_defaults(func=cmd_docs)
+
+    rm = sub.add_parser("delete", help="按 doc_id 或文件名删除文档切片")
+    rm.add_argument("target", help="文档 doc_id 或 source 文件名")
+    rm.set_defaults(func=cmd_delete)
 
     e = sub.add_parser("eval", help="跑评测")
     e.add_argument("--qa", default="data/qa.json")
@@ -202,6 +355,8 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("-k", type=int, default=5)
     e.add_argument("--limit", type=int, default=0)
     e.add_argument("--runs", default="runs")
+    e.add_argument("--model", default=None, help="覆盖默认模型")
+    e.add_argument("--hybrid-weights", default=None, help="vector,bm25 权重，如 1.0,1.5")
     e.add_argument("--retrieval-only", action="store_true", help="只测检索，不调模型")
     e.add_argument("--llm-judge", action="store_true", help="用模型判分（更准，耗时更久）")
     e.set_defaults(func=cmd_eval)
@@ -214,6 +369,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("serve", help="起 Web 界面")
     s.add_argument("--port", type=int, default=5000)
     s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--no-warmup", action="store_true", help="跳过启动时的模型预热")
     s.set_defaults(func=cmd_serve)
 
     g = sub.add_parser("agentic", help="检索策略对比：一次检索 / 迭代检索 / 路由")
@@ -231,6 +387,13 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--out", default="runs/agentic")
     g.add_argument("--report-out", default="", help="生成 HTML 报告（每个配置一个文件）")
     g.set_defaults(func=cmd_agentic)
+
+    rp = sub.add_parser("report", help="从已保存的 agentic 评测 JSON 渲染 HTML 报告")
+    rp.add_argument("json_path", help="eval_agentic 保存的 JSON 路径")
+    rp.add_argument("--out", default="", help="输出 HTML 路径（默认同目录 .html）")
+    rp.add_argument("--title", default="", help="报告标题")
+    rp.add_argument("--model", default="", help="报告页头显示的模型名")
+    rp.set_defaults(func=cmd_report)
     return ap
 
 

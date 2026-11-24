@@ -12,7 +12,7 @@ import json
 import re
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable
 
 SUPPORTED = {".pdf", ".docx", ".md", ".markdown", ".txt"}
 
@@ -59,6 +59,11 @@ def _read_docx(path: Path) -> list[tuple[int | None, str]]:
 
     doc = docx.Document(str(path))
     texts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [" ".join(cell.text.split()) for cell in row.cells]
+            if any(cells):
+                texts.append(" | ".join(c for c in cells if c))
     return [(None, "\n".join(texts))]
 
 
@@ -69,9 +74,19 @@ def _read_text(path: Path) -> list[tuple[int | None, str]]:
     return [(None, raw)]
 
 
+def _strip_code_fence(match: re.Match[str]) -> str:
+    body = match.group(1)
+    # 去掉开头的语言标识行（如 ```python\n）
+    if "\n" in body:
+        first, rest = body.split("\n", 1)
+        if re.fullmatch(r"[A-Za-z0-9_+\-#.]{0,24}", first.strip()):
+            body = rest
+    return body.strip("\n")
+
+
 def strip_markdown(text: str) -> str:
     """去掉 markdown 语法噪声，只留可读正文（代码块保留内容）。"""
-    text = re.sub(r"```.*?```", lambda m: m.group(0).strip("`\n"), text, flags=re.S)
+    text = re.sub(r"```(.*?)```", _strip_code_fence, text, flags=re.S)
     text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)          # 图片
     text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", text)      # 链接留文字
     text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.M)  # 标题井号
@@ -121,29 +136,37 @@ def chunk_text(text: str, size: int = 400, overlap: int = 80) -> list[str]:
     chunks: list[str] = []
     buf: list[str] = []
     buf_len = 0
+    has_new_content = False
 
     for sent in sents:
         # 单句超长（如没有标点的表格行）直接硬切
         while len(sent) > size:
-            if buf:
+            if buf and has_new_content:
                 chunks.append("".join(buf).strip())
-                buf, buf_len = [], 0
+            buf, buf_len, has_new_content = [], 0, False
             chunks.append(sent[:size])
             sent = sent[size - overlap:]
         buf.append(sent)
         buf_len += len(sent)
+        has_new_content = True
         if buf_len >= size:
             chunks.append("".join(buf).strip())
-            # 保留尾部 overlap 字符作为下一块的开头
-            tail, tail_len = [], 0
-            for s in reversed(buf):
-                if tail_len >= overlap:
-                    break
-                tail.insert(0, s)
-                tail_len += len(s)
-            buf, buf_len = tail, tail_len
+            # 保留尾部 overlap 字符作为下一块的开头，同时避免单句等于 size 时整句留作 overlap 导致下块翻倍
+            tail: list[str] = []
+            tail_len = 0
+            if overlap > 0:
+                for s in reversed(buf):
+                    if tail_len >= overlap or tail_len + len(s) >= size:
+                        break
+                    tail.insert(0, s)
+                    tail_len += len(s)
+                if not tail and buf:
+                    suffix = buf[-1][-overlap:]
+                    tail = [suffix]
+                    tail_len = len(suffix)
+            buf, buf_len, has_new_content = tail, tail_len, False
 
-    if buf and "".join(buf).strip():
+    if buf and has_new_content and "".join(buf).strip():
         chunks.append("".join(buf).strip())
 
     return [c for c in chunks if len(c.strip()) >= 10]
@@ -171,9 +194,13 @@ def ingest_paths(paths: Iterable[str | Path], size: int = 400, overlap: int = 80
     """把文件或目录（递归）摄入成切片列表。"""
     files: list[Path] = []
     for p in map(Path, paths):
+        if not p.exists():
+            raise FileNotFoundError(f"路径不存在: {p}")
         if p.is_dir():
-            files.extend(sorted(f for f in p.rglob("*") if f.suffix.lower() in SUPPORTED))
-        elif p.suffix.lower() in SUPPORTED:
+            files.extend(
+                sorted(f for f in p.rglob("*") if f.is_file() and f.suffix.lower() in SUPPORTED)
+            )
+        elif p.is_file() and p.suffix.lower() in SUPPORTED:
             files.append(p)
     out: list[Chunk] = []
     for f in files:
